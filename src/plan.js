@@ -17,6 +17,16 @@ export function planSize(srcW, srcH, scale, { quality = 'best', maxPixels = Infi
   return { inW, inH, div, outW: inW * mul, outH: inH * mul };
 }
 
+/** Working size for the Game Look model: whole multiples of 16, never enlarged. */
+export function gameSize(w, h, short) {
+  const s = Math.min(1, short / Math.min(w, h));
+  const fit = (v) => Math.max(16, Math.round((v * s) / 16) * 16);
+  return { gw: fit(w), gh: fit(h) };
+}
+
+/** Working short side: the CPU engine gets a smaller picture to stay usable. */
+export const gameShort = (backend) => (backend === 'cpu' ? 512 : 720);
+
 /** Splits one axis into fixed-size tiles that overlap by at least 2*pad.
  *  Each entry: where the tile starts, and which part of it is kept. */
 export function tileAxis(len, tile, pad) {

@@ -5,7 +5,7 @@ import {
   ALL_FORMATS, BlobSource, BufferTarget, Conversion, Input, Mp4OutputFormat, Output,
   QUALITY_HIGH, StreamTarget, VideoSampleSink, WebMOutputFormat, canEncodeAudio, getFirstEncodableVideoCodec,
 } from 'mediabunny';
-import { planSize, tileAxis } from './plan.js';
+import { gameShort, gameSize, planSize, tileAxis } from './plan.js';
 import { FastEnhancer } from './fastgl.js';
 import { GameLook } from './gamegl.js';
 
@@ -136,6 +136,42 @@ async function runTiles(src, div, model, emit, onTile) {
     output.dispose();
     emit(piece, tx.from * mul, ty.from * mul);
     onTile?.(++done / (xs.length * ys.length));
+  }
+}
+
+/** The trained Game Look model over one whole picture (RGBA in, RGBA out). */
+async function runGame({ width: w, height: h, data }) {
+  const eng = await getEngine();
+  await breathe();
+  if (cancelled) throw new Cancelled();
+  const n = w * h, input = new Float32Array(n * 3);
+  for (let i = 0, p = 0; i < n; i++, p += 4) {
+    input[i] = data[p] / 255;
+    input[n + i] = data[p + 1] / 255;
+    input[2 * n + i] = data[p + 2] / 255;
+  }
+  const infer = async (session) => {
+    const { output } = await session.run({ input: new ort.Tensor('float32', input, [1, 3, h, w]) });
+    const o = output.data, image = new ImageData(w, h), out = image.data;
+    let off = 0;
+    for (let i = 0, p = 0; i < n; i++, p += 4) {
+      out[p] = o[i] * 255; out[p + 1] = o[n + i] * 255; out[p + 2] = o[2 * n + i] * 255; out[p + 3] = 255;
+      off += Math.abs(o[n + i] - input[n + i]);
+    }
+    output.dispose();
+    // The look stays close to the footage, so a large shift means a broken GPU result.
+    if (!(off / n < 0.25)) throw new Error('Game Look self-test failed');
+    return image;
+  };
+  try {
+    return await infer(await getSession(eng, 'game'));
+  } catch (e) {
+    if (eng.backend === 'cpu' || eng.gameOnCpu) throw e;
+    console.warn('[engine] Game Look moves to the CPU:', e);
+    eng.gameOnCpu = true;
+    await eng.sessions.game?.release().catch(() => {});
+    eng.sessions.game = await openSession('cpu', 'game');
+    return infer(eng.sessions.game);
   }
 }
 
@@ -277,7 +313,8 @@ async function openSink(ext) {
   }
 }
 
-function frameEnhancer({ mode, scale, strength, color, model, quality }, w, h) {
+function frameEnhancer({ mode, look, scale, strength, color, model, quality }, w, h) {
+  if (mode === 'game' && look === 'ai') return gameEnhancer({ scale, strength, color, quality }, w, h);
   const p = planSize(w, h, scale, { quality, even: true });
   const { outW, outH } = p;
   const srcCanvas = new OffscreenCanvas(w, h), sc = context(srcCanvas);
@@ -296,6 +333,31 @@ function frameEnhancer({ mode, scale, strength, color, model, quality }, w, h) {
     return color ? gl.render(ai, outW, outH, { strength: 0, color }) : ai;
   };
   return Object.assign(run, { source: srcCanvas, outW, outH, dispose: () => gl?.dispose() });
+}
+
+/** Game Look by the trained model, then enlarged on the graphics chip. */
+function gameEnhancer({ scale, strength, color, quality }, w, h) {
+  const { outW, outH } = planSize(w, h, scale, { quality, even: true });
+  const srcCanvas = new OffscreenCanvas(w, h), sc = context(srcCanvas);
+  const gl = new FastEnhancer(outW, outH);
+  let work, wc;
+  const run = async (sample) => {
+    sample.draw(sc, 0, 0, w, h);
+    if (!work) {
+      const { gw, gh } = gameSize(w, h, gameShort((await getEngine()).backend));
+      work = new OffscreenCanvas(gw, gh);
+      wc = context(work, true);
+    }
+    wc.globalAlpha = 1;
+    wc.drawImage(srcCanvas, 0, 0, work.width, work.height);
+    wc.putImageData(await runGame(wc.getImageData(0, 0, work.width, work.height)), 0, 0);
+    if (strength < 1) {
+      wc.globalAlpha = 1 - strength;
+      wc.drawImage(srcCanvas, 0, 0, work.width, work.height);
+    }
+    return gl.render(work, work.width, work.height, { strength: 0.4, color });
+  };
+  return Object.assign(run, { source: srcCanvas, outW, outH, dispose: () => gl.dispose() });
 }
 
 self.onmessage = async ({ data: { id, type, args } }) => {

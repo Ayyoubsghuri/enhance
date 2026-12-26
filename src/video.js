@@ -1,6 +1,6 @@
 import { $, compare, canvasBlob, exportFiles, fitWithin, progressPanel, readPanel, segmented, slider, toCanvas, toast, toggle } from './dom.js';
 import { cancel, engineInfo, isMobile, run, stayAwake } from './engine.js';
-import { formatBytes, formatTime, planSize, tileCount, videoScale } from './plan.js';
+import { formatBytes, formatTime, gameShort, gameSize, planSize, tileCount, videoScale } from './plan.js';
 import { getFile, saveItem } from './db.js';
 import { settings } from './settings.js';
 
@@ -37,6 +37,7 @@ export async function videoScreen(root, { files: [file], preset }, go) {
   const sizes = [['same', 'Same'], ...[[1080, '1080p'], [1440, '2K'], [2160, '4K']].filter(([v]) => v > short * 1.1 && videoScale(meta.w, meta.h, v) > 1.05)];
   panel.innerHTML = `
     ${segmented('mode', 'Method', [['fast', 'Fast'], ['ai', 'AI detail'], ['game', 'Game look']], preset === 'game' ? 'game' : 'fast')}
+    ${segmented('look', 'Style', [['classic', 'Classic'], ['ai', 'AI model']], 'classic')}
     ${segmented('target', 'Size', sizes, sizes[1]?.[0] ?? 'same')}
     ${segmented('model', 'Fix', [['general', 'Detail'], ['denoise', 'Heavy noise']], 'general')}
     ${slider('strength', 'Strength', settings.strength)}
@@ -50,19 +51,27 @@ export async function videoScreen(root, { files: [file], preset }, go) {
   const opts = () => {
     const f = readPanel(panel), target = f.get('target');
     return {
-      file, mode: f.get('mode'), model: f.get('model'), strength: f.get('strength') / 100, color: f.has('color'),
+      file, mode: f.get('mode'), look: f.get('look'), model: f.get('model'), strength: f.get('strength') / 100, color: f.has('color'),
       scale: videoScale(meta.w, meta.h, target === 'same' ? 'same' : +target), quality: 'fast',
       start: +(f.get('start') ?? 0), end: +(f.get('end') ?? meta.duration),
     };
   };
+  const needsAI = (o) => o.mode === 'ai' || (o.mode === 'game' && o.look === 'ai');
   const describe = () => {
     const o = opts(), p = planSize(meta.w, meta.h, o.scale, { quality: 'fast', even: true }), len = o.end - o.start;
     $('[data-field=model]', panel).hidden = o.mode !== 'ai';
+    $('[data-field=look]', panel).hidden = o.mode !== 'game';
     if ($('#cut', panel)) $('#cut', panel).textContent = `${clock(o.start)} to ${clock(o.end)}`;
     let t = `${meta.w} × ${meta.h} to <b>${p.outW} × ${p.outH}</b>, ${clock(len)} long`;
     if (o.mode === 'fast') t += '<br>Sharpens, cleans light noise and enlarges on the graphics chip.';
-    else if (o.mode === 'game') t += '<br>Turns your video into an early-2000s 3D game: painted textures, hard edges, warm light.';
+    else if (o.mode === 'game' && o.look !== 'ai') t += '<br>Turns your video into an early-2000s 3D game: painted textures, hard edges, warm light.';
     else if (!info) t += '<br>Starting the AI…';
+    else if (o.mode === 'game') {
+      // The game model does about 1/32 of the detail model's work per pixel.
+      const { gw, gh } = gameSize(meta.w, meta.h, gameShort(info.backend));
+      const sec = ((gw * gh * 0.031 * info.tileMs) / info.tile ** 2 + 60) * len * meta.fps / 1000;
+      t += `<br>Our own trained model, softer than Classic: smooth, clean surfaces. <b>About ${formatTime(sec)}</b>.`;
+    }
     else {
       const sec = (tileCount(p.inW, p.inH, info.tile, info.pad) * info.tileMs * 1.2 * len * meta.fps) / 1000;
       t += `<br>Rebuilds every frame with AI: <b>about ${formatTime(sec)}</b>.${sec > 600 ? ' Pick a shorter part, a smaller size, or Fast.' : ''}`;
@@ -151,7 +160,7 @@ export async function videoScreen(root, { files: [file], preset }, go) {
       if (!resultUrl || video.src === url) video.currentTime = +e.target.value;
     }
     if (video.src !== url) video.src = url;
-    if (name === 'mode' && e.target.value === 'ai' && !info) {
+    if ((name === 'mode' || name === 'look') && !info && needsAI(opts())) {
       engineInfo().then((v) => { info = v; if (alive && !busy) describe(); }, (err) => toast(err.message, 7000));
     }
     if (!cmp.hidden) showVideo(true);

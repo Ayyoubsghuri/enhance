@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { planSize, tileAxis, videoScale } from '../src/plan.js';
+import { gameSize, planSize, tileAxis, videoScale } from '../src/plan.js';
 import { applyTone, measureTone } from '../src/tone.js';
 
 test('tiles cover every pixel once and keep their safety margin', () => {
@@ -35,6 +35,14 @@ test('video sizes are even and never above 4K', () => {
     const p = planSize(w, h, videoScale(w, h, t), { quality: 'fast', even: true });
     assert.ok(p.outW % 2 === 0 && p.outH % 2 === 0, `${w}x${h} ${t}: ${p.outW}x${p.outH}`);
     assert.ok(Math.max(p.outW, p.outH) <= 3840);
+  }
+});
+
+test('game model sizes are multiples of 16 and keep the shape', () => {
+  for (const [w, h] of [[1920, 1080], [1080, 1920], [768, 576], [405, 721], [90, 60]]) for (const short of [512, 720]) {
+    const { gw, gh } = gameSize(w, h, short);
+    assert.ok(gw % 16 === 0 && gh % 16 === 0 && Math.min(gw, gh) <= short);
+    assert.ok(Math.abs(gw / gh / (w / h) - 1) < 0.1, `${w}x${h}: ${gw}x${gh}`);
   }
 });
 
