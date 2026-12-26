@@ -6,7 +6,7 @@ import { settings } from './settings.js';
 
 const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 
-export async function videoScreen(root, { files: [file] }, go) {
+export async function videoScreen(root, { files: [file], preset }, go) {
   let alive = true, busy = false, info = null, resultUrl = null;
   const url = URL.createObjectURL(file);
   root.innerHTML = `
@@ -36,7 +36,7 @@ export async function videoScreen(root, { files: [file] }, go) {
   for (const el of [stage, cmp]) { el.style.aspectRatio = `${meta.w}/${meta.h}`; el.style.setProperty('--ratio', meta.w / meta.h); }
   const sizes = [['same', 'Same'], ...[[1080, '1080p'], [1440, '2K'], [2160, '4K']].filter(([v]) => v > short * 1.1 && videoScale(meta.w, meta.h, v) > 1.05)];
   panel.innerHTML = `
-    ${segmented('mode', 'Method', [['fast', 'Fast'], ['ai', 'AI detail']], 'fast')}
+    ${segmented('mode', 'Method', [['fast', 'Fast'], ['ai', 'AI detail'], ['game', 'Game look']], preset === 'game' ? 'game' : 'fast')}
     ${segmented('target', 'Size', sizes, sizes[1]?.[0] ?? 'same')}
     ${segmented('model', 'Fix', [['general', 'Detail'], ['denoise', 'Heavy noise']], 'general')}
     ${slider('strength', 'Strength', settings.strength)}
@@ -57,10 +57,11 @@ export async function videoScreen(root, { files: [file] }, go) {
   };
   const describe = () => {
     const o = opts(), p = planSize(meta.w, meta.h, o.scale, { quality: 'fast', even: true }), len = o.end - o.start;
-    $('[data-field=model]', panel).hidden = o.mode === 'fast';
+    $('[data-field=model]', panel).hidden = o.mode !== 'ai';
     if ($('#cut', panel)) $('#cut', panel).textContent = `${clock(o.start)} to ${clock(o.end)}`;
     let t = `${meta.w} × ${meta.h} to <b>${p.outW} × ${p.outH}</b>, ${clock(len)} long`;
     if (o.mode === 'fast') t += '<br>Sharpens, cleans light noise and enlarges on the graphics chip.';
+    else if (o.mode === 'game') t += '<br>Turns your video into an early-2000s 3D game: painted textures, hard edges, warm light.';
     else if (!info) t += '<br>Starting the AI…';
     else {
       const sec = (tileCount(p.inW, p.inH, info.tile, info.pad) * info.tileMs * 1.2 * len * meta.fps) / 1000;
@@ -105,7 +106,7 @@ export async function videoScreen(root, { files: [file] }, go) {
       const o = opts();
       const r = await stayAwake(() => run('video', o, { onProgress: (v) => update(v, formatTime) }));
       if (!alive) return;
-      const name = `${file.name.replace(/\.[^.]+$/, '')}-enhanced.${r.ext}`;
+      const name = `${file.name.replace(/\.[^.]+$/, '')}-${o.mode === 'game' ? 'game' : 'enhanced'}.${r.ext}`;
       let out = new File([r.blob], name, { type: r.blob.type });
       const id = crypto.randomUUID?.() ?? String(Math.random());
       try {
@@ -132,7 +133,7 @@ export async function videoScreen(root, { files: [file] }, go) {
   }
 
   async function poster(o) {
-    const { before, after } = await run('frame', { ...o, mode: 'fast', time: o.start });
+    const { before, after } = await run('frame', { ...o, mode: o.mode === 'game' ? 'game' : 'fast', time: o.start });
     before.close();
     const [w, h] = fitWithin(after.width, after.height, 480);
     const blob = await canvasBlob(toCanvas(after, w, h), 'image/jpeg', 0.8);

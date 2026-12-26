@@ -3,7 +3,7 @@
 An installable web app that sharpens, denoises and upscales photos and videos on the device itself. Nothing is uploaded, and it works offline after the first visit.
 
 - **Photos:** AI detail or heavy-noise removal, same size / 2× / 4×, strength, auto light and color, before/after with zoom, several photos at once.
-- **Videos:** *Fast* (GPU sharpening, light denoise, upscaling) or *AI detail* (Real-ESRGAN on every frame), up to 4K, trim, sound kept.
+- **Videos:** *Fast* (GPU sharpening, light denoise, upscaling) or *AI detail* (Real-ESRGAN on every frame) or *Game look* (early-2000s 3D game style), up to 4K, trim, sound kept.
 - **Library:** finished files stay in the browser's storage on that device.
 
 ## Install on a phone

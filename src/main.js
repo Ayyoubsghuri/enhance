@@ -21,8 +21,8 @@ export function go(name) {
 
 const isVideo = (f) => f.type.startsWith('video/') || /\.(mov|mp4|m4v|webm|mkv)$/i.test(f.name);
 function choose(kind) {
-  pick.accept = { photo: 'image/*', denoise: 'image/*', video: 'video/*' }[kind] ?? 'image/*,video/*';
-  pick.multiple = kind !== 'video';
+  pick.accept = { photo: 'image/*', denoise: 'image/*', video: 'video/*', game: 'video/*' }[kind] ?? 'image/*,video/*';
+  pick.multiple = !['video', 'game'].includes(kind);
   pick.value = '';
   pick.onchange = () => open([...pick.files], kind);
   pick.click();
@@ -75,6 +75,7 @@ const screens = {
         <button class="card tool" type="button" data-pick="photo"><i>${icon('photo')}</i>Photo</button>
         <button class="card tool" type="button" data-pick="video"><i>${icon('video')}</i>Video</button>
         <button class="card tool" type="button" data-pick="denoise"><i>${icon('grain')}</i>Remove Noise</button>
+        <button class="card tool" type="button" data-pick="game"><i>${icon('game')}</i>Game Look</button>
       </div>
       <div class="homegrid">
         <div class="hero" id="hero"></div>

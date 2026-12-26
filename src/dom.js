@@ -2,6 +2,7 @@ const P = {
   photo: '<rect x="3" y="4" width="18" height="16" rx="4"/><circle cx="8.5" cy="9.5" r="1.6"/><path d="m4 17 4.5-4 3.5 3 4-4.5L21 16"/>',
   video: '<rect x="3" y="5" width="18" height="14" rx="4"/><path d="m10 9 5 3-5 3z"/>',
   grain: '<path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/><circle cx="12" cy="12" r="3"/>',
+  game: '<path d="M7.5 7h9a5 5 0 0 1 4.9 4l.8 4.2a2.6 2.6 0 0 1-4.6 2L16 15H8l-1.6 2.2a2.6 2.6 0 0 1-4.6-2L2.6 11a5 5 0 0 1 4.9-4zM8 9.5v3M6.5 11h3M15 11h.01M17.5 11h.01"/>',
   home: '<path d="M4 11.2 12 4l8 7.2V19a1.5 1.5 0 0 1-1.5 1.5H15V15H9v5.5H5.5A1.5 1.5 0 0 1 4 19z" fill="currentColor"/>',
   library: '<rect x="4" y="4" width="7" height="7" rx="2"/><rect x="13" y="4" width="7" height="7" rx="2"/><rect x="4" y="13" width="7" height="7" rx="2"/><rect x="13" y="13" width="7" height="7" rx="2"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',

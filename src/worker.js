@@ -7,6 +7,7 @@ import {
 } from 'mediabunny';
 import { planSize, tileAxis } from './plan.js';
 import { FastEnhancer } from './fastgl.js';
+import { GameLook } from './gamegl.js';
 
 let modelBase, mobile, single, testTile, engine;
 let cancelled = false;
@@ -280,12 +281,12 @@ function frameEnhancer({ mode, scale, strength, color, model, quality }, w, h) {
   const p = planSize(w, h, scale, { quality, even: true });
   const { outW, outH } = p;
   const srcCanvas = new OffscreenCanvas(w, h), sc = context(srcCanvas);
-  const gl = mode === 'fast' || color ? new FastEnhancer(outW, outH) : null;
+  const gl = mode === 'game' ? new GameLook(w, h, outW, outH) : mode === 'fast' || color ? new FastEnhancer(outW, outH) : null;
   let ai, ac;
   if (mode === 'ai') { ai = new OffscreenCanvas(outW, outH); ac = context(ai); }
   const run = async (sample) => {
     sample.draw(sc, 0, 0, w, h); // applies rotation
-    if (mode === 'fast') return gl.render(srcCanvas, w, h, { strength, color });
+    if (mode !== 'ai') return gl.render(srcCanvas, w, h, { strength, color });
     ac.globalAlpha = 1;
     await runTiles(pixels(srcCanvas, p.inW, p.inH), p.div, model, (piece, x, y) => ac.putImageData(piece, x, y));
     if (strength < 1) {

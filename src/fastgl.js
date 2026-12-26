@@ -43,44 +43,43 @@ void main(){
   o = vec4(clamp(mix(vec3(y), curved, 1.+.25*color*(1.-sat)),0.,1.),1.);
 }`;
 
+export function createProgram(gl, frag, names) {
+  const p = gl.createProgram();
+  for (const [type, code] of [[gl.VERTEX_SHADER, VERT], [gl.FRAGMENT_SHADER, frag]]) {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, code);
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s) || 'Shader failed');
+    gl.attachShader(p, s);
+  }
+  gl.linkProgram(p);
+  return { p, ...Object.fromEntries(names.map((n) => [n, gl.getUniformLocation(p, n)])) };
+}
+
+export function createTexture(gl) {
+  const t = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, t);
+  for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, k, gl.LINEAR);
+  for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, k, gl.CLAMP_TO_EDGE);
+  return t;
+}
+
 export class FastEnhancer {
   constructor(outW, outH) {
     this.canvas = new OffscreenCanvas(outW, outH);
     const gl = (this.gl = this.canvas.getContext('webgl2', { alpha: false, antialias: false, preserveDrawingBuffer: true }));
     if (!gl) throw new Error('This browser has no WebGL 2, which fast video needs.');
     if (Math.max(outW, outH) > gl.getParameter(gl.MAX_TEXTURE_SIZE)) throw new Error('That size is too large for this device.');
-    this.scale = this.program(SCALE);
-    this.finish = this.program(FINISH);
-    this.src = this.texture();
-    this.mid = this.texture();
+    this.scale = createProgram(gl, SCALE, ['size', 'amount', 'color', 'spread']);
+    this.finish = createProgram(gl, FINISH, ['size', 'amount', 'color', 'spread']);
+    this.src = createTexture(gl);
+    this.mid = createTexture(gl);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, outW, outH, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
     this.fbo = gl.createFramebuffer();
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.mid, 0);
     gl.bindVertexArray(gl.createVertexArray());
     gl.viewport(0, 0, outW, outH);
-  }
-
-  program(frag) {
-    const gl = this.gl, p = gl.createProgram();
-    for (const [type, code] of [[gl.VERTEX_SHADER, VERT], [gl.FRAGMENT_SHADER, frag]]) {
-      const s = gl.createShader(type);
-      gl.shaderSource(s, code);
-      gl.compileShader(s);
-      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s) || 'Shader failed');
-      gl.attachShader(p, s);
-    }
-    gl.linkProgram(p);
-    const u = (n) => gl.getUniformLocation(p, n);
-    return { p, size: u('size'), amount: u('amount'), color: u('color'), spread: u('spread') };
-  }
-
-  texture() {
-    const gl = this.gl, t = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, t);
-    for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, k, gl.LINEAR);
-    for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, k, gl.CLAMP_TO_EDGE);
-    return t;
   }
 
   /** `source` is a canvas or bitmap of w x h. Returns the finished canvas. */

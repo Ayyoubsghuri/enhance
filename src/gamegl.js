@@ -1,0 +1,123 @@
+// "Game look": makes footage resemble an early-2000s 3D game. The picture is
+// rendered small, surfaces are flattened into painted textures, edges are kept
+// hard, colors get a warm-light / blue-shadow grade, and the result is dithered
+// to a limited palette like consoles of that time.
+import { createProgram, createTexture } from './fastgl.js';
+
+const HEAD = `#version 300 es
+precision highp float; in vec2 uv; out vec4 o; uniform sampler2D t, b; uniform vec2 size; uniform float amount, color, flip;
+float luma(vec3 c){ return dot(c, vec3(.299,.587,.114)); }`;
+
+// Kuwahara filter over eight soft sectors: flat patches, crisp borders. The
+// samples are written out with their weights precomputed, which keeps it fast.
+const SAMPLES = (() => {
+  const R = 3, out = [];
+  for (let y = -R; y <= R; y++) for (let x = -R; x <= R; x++) {
+    const r2 = x * x + y * y;
+    if (!r2 || r2 > R * R + 0.5) continue;
+    const g = Math.exp(-r2 / 5), a = (Math.atan2(y, x) / (Math.PI / 4) + 8) % 8, k = Math.floor(a), f = a - k;
+    let line = `c=texture(t,q+vec2(${x}.,${y}.)/size).rgb;`;
+    for (const [n, w] of [[k % 8, g * (1 - f)], [(k + 1) % 8, g * f]]) {
+      if (w > 1e-4) line += `m${n}+=vec4(c,1.)*${w.toFixed(5)};v${n}+=c*c*${w.toFixed(5)};`;
+    }
+    out.push(line);
+  }
+  return out.join('\n');
+})();
+const each = (f) => [0, 1, 2, 3, 4, 5, 6, 7].map(f).join('\n');
+const PAINT = `${HEAD}
+void main(){
+  vec2 q = vec2(uv.x, mix(uv.y, 1.-uv.y, flip));
+  vec3 c = texture(t, q).rgb, sum = vec3(0), s; float ws = 0., w;
+  ${each((n) => `vec4 m${n}=vec4(c,1.)*.25; vec3 v${n}=c*c*.25;`)}
+  ${SAMPLES}
+  ${each((n) => `c=m${n}.rgb/m${n}.w; s=abs(v${n}/m${n}.w-c*c); w=dot(s,vec3(500)); w=max(1./(1.+w*w*sqrt(w)),1e-7); sum+=c*w; ws+=w;`)}
+  o = vec4(sum/ws, 1.);
+}`;
+
+const GLOW = `${HEAD}
+void main(){
+  vec2 q = vec2(uv.x, 1.-uv.y); vec3 s = vec3(0); float n = 0.;
+  for(int y=-3;y<=3;y++) for(int x=-3;x<=3;x++){
+    vec3 c = texture(t, q+vec2(x,y)*3./size).rgb; float w = exp(-float(x*x+y*y)/7.);
+    s += c*smoothstep(.62,1.,luma(c))*w; n += w;
+  }
+  o = vec4(s/n, 1.);
+}`;
+
+const FINISH = `${HEAD}
+uniform sampler2D raw;
+float bayer(ivec2 p){ int x=p.x&3, y=p.y&3, v=0; int e=x^y; v = ((e&1)<<3)|((y&1)<<2)|((e&2))|((y&2)>>1); return (float(v)+.5)/16.-.5; }
+void main(){
+  vec2 q = vec2(uv.x, 1.-uv.y), px = 1./size;
+  vec3 e = texture(t,q).rgb;
+  vec3 l = texture(t,q-vec2(px.x,0)).rgb, r = texture(t,q+vec2(px.x,0)).rgb, u = texture(t,q-vec2(0,px.y)).rgb, d = texture(t,q+vec2(0,px.y)).rgb;
+  vec3 lo = min(min(l,r),min(u,d)), hi = max(max(l,r),max(u,d));
+  vec3 c = clamp(e + (e*4.-l-r-u-d)*.7, min(lo,e)-.05, max(hi,e)+.05);
+  // Keep part of the fine surface detail, like a photo texture on a flat wall.
+  vec3 fine = texture(raw,uv).rgb;
+  c += clamp(luma(fine)-luma(e), -.09, .09)*.55;
+  // Light falls in a few broad steps, as on simple 3D models.
+  float y = luma(c), n = 9., st = (floor(y*n)+smoothstep(.25,.75,fract(y*n)))/n;
+  c *= mix(1., st/max(y,.02), .6*smoothstep(.04,.2,y));
+  if(color > .5){
+    c = mix(pow(c, vec3(1.16)), c*c*(3.-2.*c), .3);
+    y = luma(c);
+    float sat = max(max(c.r,c.g),c.b)-min(min(c.r,c.g),c.b);
+    c = mix(vec3(y), c, 1.+.4*(1.-sat));
+    c += mix(vec3(-.015,-.004,.035), vec3(.035,.008,-.055), smoothstep(.12,.7,y))*(1.-abs(2.*y-1.)*.5);
+    c += texture(b, q).rgb*vec3(.13,.095,.05);
+  }
+  c = floor(clamp(c,0.,1.)*40. + .5 + bayer(ivec2(uv*size))*.8)/40.;
+  o = vec4(clamp(mix(fine, c, amount),0.,1.), 1.);
+}`;
+
+export class GameLook {
+  constructor(w, h, outW, outH) {
+    const s = Math.min(1, 720 / Math.min(w, h));
+    this.w = Math.max(2, Math.round(w * s)); this.h = Math.max(2, Math.round(h * s));
+    this.small = new OffscreenCanvas(this.w, this.h);
+    this.ctx = this.small.getContext('2d');
+    this.ctx.imageSmoothingQuality = 'high';
+    this.canvas = new OffscreenCanvas(outW, outH);
+    const gl = (this.gl = this.canvas.getContext('webgl2', { alpha: false, antialias: false, preserveDrawingBuffer: true }));
+    if (!gl) throw new Error('This browser has no WebGL 2, which the game look needs.');
+    [this.paint, this.glow, this.finish] = [PAINT, GLOW, FINISH].map((f) => createProgram(gl, f, ['t', 'b', 'raw', 'size', 'amount', 'color', 'flip']));
+    this.raw = createTexture(gl);
+    this.stages = [0, 1, 2].map(() => {
+      const tex = createTexture(gl), fbo = gl.createFramebuffer();
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, this.w, this.h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+      return { tex, fbo };
+    });
+    gl.bindVertexArray(gl.createVertexArray());
+  }
+
+  pass(prog, inputs, target, set = {}) {
+    const gl = this.gl;
+    gl.useProgram(prog.p);
+    inputs.forEach(([name, tex], i) => { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, tex); gl.uniform1i(prog[name], i); });
+    gl.uniform2f(prog.size, this.w, this.h);
+    for (const [k, v] of Object.entries(set)) gl.uniform1f(prog[k], v);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target?.fbo ?? null);
+    gl.viewport(0, 0, target ? this.w : this.canvas.width, target ? this.h : this.canvas.height);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  render(source, w, h, { strength, color }) {
+    const gl = this.gl, [a, b, c] = this.stages;
+    if (gl.isContextLost()) throw new Error('The graphics chip was reset by the system. Please try again.');
+    this.ctx.drawImage(source, 0, 0, this.w, this.h);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.raw);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, this.small);
+    this.pass(this.paint, [['t', this.raw]], a, { flip: 0 });
+    this.pass(this.paint, [['t', a.tex]], b, { flip: 1 });
+    this.pass(this.glow, [['t', b.tex]], c);
+    this.pass(this.finish, [['t', b.tex], ['b', c.tex], ['raw', this.raw]], null, { amount: Math.min(1, strength * 1.18), color: color ? 1 : 0 });
+    return this.canvas;
+  }
+
+  dispose() { this.gl.getExtension('WEBGL_lose_context')?.loseContext(); }
+}
