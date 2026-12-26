@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Enhance: photo and video, on your device</title>
+  <meta name="description" content="Sharpen, denoise and upscale photos and videos on your own phone or computer. Nothing is uploaded, and it works offline.">
+  <meta name="theme-color" content="#3a776b">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Enhance">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="./icons/icon-192.png">
+  <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
+</head>
+<body>
+  <div class="glow" aria-hidden="true"></div>
+  <main id="app"></main>
+  <nav id="nav" class="nav" aria-label="Main" hidden></nav>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <dialog id="sheet" class="sheet"></dialog>
+  <input id="pick" type="file" hidden>
+  <noscript>Enhance needs JavaScript, because all the work happens in your browser.</noscript>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

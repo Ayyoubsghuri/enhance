@@ -1,0 +1,311 @@
+import * as ort from 'onnxruntime-web/webgpu';
+import ortWasm from 'onnxruntime-web/ort-wasm-simd-threaded.asyncify.wasm?url';
+import ortMjs from 'onnxruntime-web/ort-wasm-simd-threaded.asyncify.mjs?url';
+import {
+  ALL_FORMATS, BlobSource, BufferTarget, Conversion, Input, Mp4OutputFormat, Output,
+  QUALITY_HIGH, StreamTarget, VideoSampleSink, WebMOutputFormat, canEncodeAudio, getFirstEncodableVideoCodec,
+} from 'mediabunny';
+import { planSize, tileAxis } from './plan.js';
+import { FastEnhancer } from './fastgl.js';
+
+let modelBase, mobile, single, testTile, engine;
+let cancelled = false;
+let conversion = null;
+
+class Cancelled extends Error {}
+const absolute = (u) => new URL(u, self.location.href).href;
+
+/* ---------- AI engine ---------- */
+
+const PAD = 14;
+
+async function openSession(backend, model) {
+  const file = `${model}-${backend === 'gpu16' ? 'fp16' : 'fp32'}.onnx`;
+  const res = await fetch(modelBase + file);
+  if (!res.ok) throw new Error('The AI model could not be loaded. Connect to the internet once and try again.');
+  return ort.InferenceSession.create(new Uint8Array(await res.arrayBuffer()), {
+    executionProviders: [backend === 'cpu' ? 'wasm' : 'webgpu'],
+    graphOptimizationLevel: 'all',
+  });
+}
+
+/** Runs a colour ramp through the network. Some phone GPUs accept the model but
+ *  return black or garbage, so a backend is only used if the picture survives. */
+async function selfTest(session, tile) {
+  const n = tile * tile, input = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    input[i] = (i % tile) / tile;
+    input[n + i] = Math.floor(i / tile) / tile;
+    input[2 * n + i] = 0.5;
+  }
+  const once = async () => {
+    const { output } = await session.run({ input: new ort.Tensor('float32', input, [1, 3, tile, tile]) });
+    const d = output.data, W = tile * 4;
+    for (let y = 16; y < W; y += 61) for (let x = 16; x < W; x += 53) {
+      const i = y * W + x;
+      if (!(Math.abs(d[i] - x / W) < 0.15 && Math.abs(d[W * W + i] - y / W) < 0.15)) throw new Error('GPU self-test failed');
+    }
+    output.dispose();
+  };
+  await once(); // includes shader compilation
+  const t = performance.now();
+  await once();
+  return performance.now() - t;
+}
+
+async function startEngine() {
+  ort.env.logLevel = 'error';
+  ort.env.wasm.wasmPaths = { wasm: absolute(ortWasm), mjs: absolute(ortMjs) };
+  ort.env.wasm.numThreads = self.crossOriginIsolated && !single ? Math.min(mobile ? 3 : 8, Math.max(1, (navigator.hardwareConcurrency || 2) - 1)) : 1;
+  ort.env.wasm.initTimeout = 60000;
+  const order = ['cpu'];
+  try {
+    const adapter = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' });
+    // A software-emulated GPU is far slower than the CPU engine.
+    const emulated = adapter?.info?.isFallbackAdapter || /swiftshader/i.test(adapter?.info?.architecture ?? '');
+    if (adapter && (!emulated || testTile)) order.unshift(...(adapter.features.has('shader-f16') ? ['gpu16', 'gpu32'] : ['gpu32']));
+  } catch { /* no usable GPU */ }
+  let last;
+  for (const backend of order) {
+    const tile = backend === 'cpu' ? 128 : testTile || 256;
+    let session;
+    try {
+      session = await openSession(backend, 'general');
+      const tileMs = await selfTest(session, tile);
+      return { backend, tile, tileMs, sessions: { general: session } };
+    } catch (e) {
+      console.warn(`[engine] ${backend} unavailable:`, e);
+      last = e;
+      await session?.release().catch(() => {});
+    }
+  }
+  throw last;
+}
+
+function getEngine() {
+  engine ??= startEngine().catch((e) => { engine = null; throw e; });
+  return engine;
+}
+
+async function getSession(eng, model) {
+  return (eng.sessions[model] ??= await openSession(eng.backend, model));
+}
+
+/** Lets a waiting "cancel" message in; the CPU engine never yields by itself. */
+const { port1, port2 } = new MessageChannel();
+const breathe = () => new Promise((res) => { port1.onmessage = res; port2.postMessage(0); });
+
+/** Runs the network over `src` (RGBA pixels) tile by tile. Every finished piece
+ *  is handed to `emit(ImageData, x, y)` in output coordinates. */
+async function runTiles(src, div, model, emit, onTile) {
+  const eng = await getEngine();
+  const session = await getSession(eng, model);
+  const { width: w, height: h, data } = src, { tile } = eng;
+  const n = tile * tile, input = new Float32Array(n * 3);
+  const xs = tileAxis(w, tile, PAD), ys = tileAxis(h, tile, PAD);
+  const mul = 4 / div, W = tile * 4, plane = W * W, norm = 255 / (div * div);
+  let done = 0;
+  for (const ty of ys) for (const tx of xs) {
+    await breathe();
+    if (cancelled) throw new Cancelled();
+    for (let y = 0, i = 0; y < tile; y++) {
+      const row = Math.min(h - 1, ty.start + y) * w;
+      for (let x = 0; x < tile; x++, i++) {
+        const p = (row + Math.min(w - 1, tx.start + x)) * 4;
+        input[i] = data[p] / 255;
+        input[n + i] = data[p + 1] / 255;
+        input[2 * n + i] = data[p + 2] / 255;
+      }
+    }
+    const t = performance.now();
+    const { output } = await session.run({ input: new ort.Tensor('float32', input, [1, 3, tile, tile]) });
+    const o = output.data;
+    eng.tileMs += (performance.now() - t - eng.tileMs) * 0.2;
+    const pw = (tx.to - tx.from) * mul, ph = (ty.to - ty.from) * mul;
+    const piece = new ImageData(pw, ph), out = piece.data;
+    const ox = (tx.from - tx.start) * 4, oy = (ty.from - ty.start) * 4;
+    for (let y = 0, q = 0; y < ph; y++) for (let x = 0; x < pw; x++, q += 4) {
+      let r = 0, g = 0, b = 0;
+      for (let j = 0; j < div; j++) {
+        let k = (oy + y * div + j) * W + ox + x * div;
+        for (let i = 0; i < div; i++, k++) { r += o[k]; g += o[plane + k]; b += o[2 * plane + k]; }
+      }
+      out[q] = r * norm; out[q + 1] = g * norm; out[q + 2] = b * norm; out[q + 3] = 255;
+    }
+    output.dispose();
+    emit(piece, tx.from * mul, ty.from * mul);
+    onTile?.(++done / (xs.length * ys.length));
+  }
+}
+
+const context = (canvas, read) => {
+  const c = canvas.getContext('2d', { willReadFrequently: read });
+  if (!c) throw new Error('This device ran out of memory. Try a smaller size.');
+  c.imageSmoothingQuality = 'high';
+  return c;
+};
+
+function pixels(source, w, h) {
+  const c = context(new OffscreenCanvas(w, h), true);
+  c.drawImage(source, 0, 0, w, h);
+  return c.getImageData(0, 0, w, h);
+}
+
+/* ---------- jobs ---------- */
+
+const jobs = {
+  async engine() {
+    const { backend, tile, tileMs } = await getEngine();
+    return { backend, tile, tileMs, pad: PAD };
+  },
+
+  /** AI pass over one photo. Strength and colour are applied later by the page. */
+  async photo({ bitmap, scale, quality, maxPixels, model }, progress) {
+    const p = planSize(bitmap.width, bitmap.height, scale, { quality, maxPixels });
+    const src = pixels(bitmap, p.inW, p.inH);
+    bitmap.close();
+    const canvas = new OffscreenCanvas(p.outW, p.outH), c = context(canvas);
+    await runTiles(src, p.div, model, (piece, x, y) => c.putImageData(piece, x, y), progress);
+    return { bitmap: canvas.transferToImageBitmap() };
+  },
+
+  async probe({ file }) {
+    const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS });
+    try {
+      const track = await input.getPrimaryVideoTrack();
+      if (!track) throw new Error('No picture was found in that video.');
+      const codec = await track.getCodec();
+      if (!(await track.canDecode())) throw new Error(`This browser cannot open ${codec ? codec.toUpperCase() : 'this kind of'} video.`);
+      const [w, h, duration, stats, audio] = await Promise.all([
+        track.getDisplayWidth(), track.getDisplayHeight(), input.computeDuration(),
+        track.computePacketStats(120), input.getPrimaryAudioTrack(),
+      ]);
+      return { w, h, duration, fps: Math.round(stats.averagePacketRate * 100) / 100 || 30, hasAudio: !!audio };
+    } finally { input.dispose(); }
+  },
+
+  /** One enhanced frame, for the before/after preview. */
+  async frame(opts) {
+    const input = new Input({ source: new BlobSource(opts.file), formats: ALL_FORMATS });
+    let enhance;
+    try {
+      const track = await input.getPrimaryVideoTrack();
+      const sample = await new VideoSampleSink(track).getSample(opts.time) ?? await new VideoSampleSink(track).getSample(await track.getFirstTimestamp());
+      if (!sample) throw new Error('That moment of the video could not be read.');
+      enhance = frameEnhancer(opts, await track.getDisplayWidth(), await track.getDisplayHeight());
+      const after = await enhance(sample);
+      const before = enhance.source;
+      sample.close();
+      return { before: await createImageBitmap(before), after: await createImageBitmap(after) };
+    } finally { enhance?.dispose(); input.dispose(); }
+  },
+
+  async video(opts, progress) {
+    const input = new Input({ source: new BlobSource(opts.file), formats: ALL_FORMATS });
+    let enhance, sink;
+    try {
+      const track = await input.getPrimaryVideoTrack();
+      const w = await track.getDisplayWidth(), h = await track.getDisplayHeight();
+      enhance = frameEnhancer(opts, w, h);
+      const { outW, outH } = enhance;
+      const encode = { width: outW, height: outH, quality: QUALITY_HIGH };
+      let codec = await getFirstEncodableVideoCodec(['avc', 'hevc'], encode);
+      const webm = !codec;
+      codec ??= await getFirstEncodableVideoCodec(['vp9', 'av1', 'vp8'], encode);
+      if (!codec) throw new Error('This device cannot save video at that size. Choose a smaller one.');
+      // Photos on iPhone only takes AAC sound inside an MP4.
+      const sound = await (await input.getPrimaryAudioTrack())?.getCodec();
+      const toAac = !webm && sound && sound !== 'aac' && await canEncodeAudio('aac');
+      sink = await openSink(webm ? 'webm' : 'mp4');
+      const output = new Output({
+        format: webm ? new WebMOutputFormat() : new Mp4OutputFormat({ fastStart: sink.stream ? false : 'in-memory' }),
+        target: sink.target,
+      });
+      conversion = await Conversion.init({
+        input, output, tracks: 'primary',
+        trim: { start: opts.start, end: opts.end },
+        audio: toAac ? { codec: 'aac' } : {},
+        video: {
+          codec, quality: QUALITY_HIGH, forceTranscode: true, allowTransformationMetadata: false,
+          processedWidth: outW, processedHeight: outH, keyFrameInterval: 2,
+          process: async (sample) => {
+            if (cancelled) throw new Cancelled();
+            return enhance(sample);
+          },
+        },
+      });
+      if (!conversion.isValid || !conversion.utilizedTracks.some((t) => t.type === 'video')) {
+        throw new Error('This video cannot be processed on this device.');
+      }
+      const lostAudio = conversion.discardedTracks.some((d) => d.track.type === 'audio' && d.reason !== 'discarded_by_user');
+      conversion.onProgress = (v) => progress(v);
+      if (cancelled) throw new Cancelled();
+      await conversion.execute();
+      return { blob: await sink.finish(), w: outW, h: outH, ext: webm ? 'webm' : 'mp4', lostAudio };
+    } catch (e) {
+      await sink?.abort();
+      if (cancelled) throw new Cancelled();
+      throw e;
+    } finally {
+      conversion = null;
+      enhance?.dispose();
+      input.dispose();
+    }
+  },
+};
+
+/** Streams the result to private on-device storage where the browser can, so a
+ *  long 4K video does not have to fit in memory. */
+async function openSink(ext) {
+  const type = `video/${ext}`;
+  try {
+    const dir = await navigator.storage.getDirectory();
+    for await (const name of dir.keys()) if (name.startsWith('render-')) await dir.removeEntry(name).catch(() => {});
+    const name = `render-${Date.now()}.${ext}`;
+    const handle = await dir.getFileHandle(name, { create: true });
+    const writable = await handle.createWritable();
+    return {
+      stream: true,
+      target: new StreamTarget(writable, { chunked: true }),
+      finish: async () => new Blob([await handle.getFile()], { type }),
+      abort: async () => { await writable.abort().catch(() => {}); await dir.removeEntry(name).catch(() => {}); },
+    };
+  } catch {
+    const target = new BufferTarget();
+    return { target, finish: async () => new Blob([target.buffer], { type }), abort: async () => {} };
+  }
+}
+
+function frameEnhancer({ mode, scale, strength, color, model, quality }, w, h) {
+  const p = planSize(w, h, scale, { quality, even: true });
+  const { outW, outH } = p;
+  const srcCanvas = new OffscreenCanvas(w, h), sc = context(srcCanvas);
+  const gl = mode === 'fast' || color ? new FastEnhancer(outW, outH) : null;
+  let ai, ac;
+  if (mode === 'ai') { ai = new OffscreenCanvas(outW, outH); ac = context(ai); }
+  const run = async (sample) => {
+    sample.draw(sc, 0, 0, w, h); // applies rotation
+    if (mode === 'fast') return gl.render(srcCanvas, w, h, { strength, color });
+    ac.globalAlpha = 1;
+    await runTiles(pixels(srcCanvas, p.inW, p.inH), p.div, model, (piece, x, y) => ac.putImageData(piece, x, y));
+    if (strength < 1) {
+      ac.globalAlpha = 1 - strength;
+      ac.drawImage(srcCanvas, 0, 0, outW, outH);
+    }
+    return color ? gl.render(ai, outW, outH, { strength: 0, color }) : ai;
+  };
+  return Object.assign(run, { source: srcCanvas, outW, outH, dispose: () => gl?.dispose() });
+}
+
+self.onmessage = async ({ data: { id, type, args } }) => {
+  if (type === 'init') { ({ modelBase, mobile, single, testTile } = args); return; }
+  if (type === 'cancel') { cancelled = true; conversion?.cancel().catch(() => {}); return; }
+  cancelled = false;
+  try {
+    const value = await jobs[type](args, (v) => self.postMessage({ id, progress: v }));
+    const transfer = Object.values(value).filter((v) => v instanceof ImageBitmap);
+    self.postMessage({ id, value }, transfer);
+  } catch (e) {
+    self.postMessage({ id, error: e instanceof Cancelled ? 'cancelled' : e?.message || String(e) });
+  }
+};

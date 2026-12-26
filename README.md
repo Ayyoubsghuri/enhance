@@ -1,0 +1,34 @@
+# Enhance
+
+An installable web app that sharpens, denoises and upscales photos and videos on the device itself. Nothing is uploaded, and it works offline after the first visit.
+
+- **Photos:** AI detail or heavy-noise removal, same size / 2× / 4×, strength, auto light and color, before/after with zoom, several photos at once.
+- **Videos:** *Fast* (GPU sharpening, light denoise, upscaling) or *AI detail* (Real-ESRGAN on every frame), up to 4K, trim, sound kept.
+- **Library:** finished files stay in the browser's storage on that device.
+
+## Install on a phone
+
+Open the site, then:
+
+- **iPhone / iPad:** in Safari tap Share, then *Add to Home Screen*. Video needs iOS 17 or later. AI is much faster on iOS 26 or later, where Safari has WebGPU.
+- **Android / computer:** tap *Install* in the app.
+
+## Limits
+
+- *AI detail* video is slow on phones. The app shows an estimate first. Use short clips or *Fast*.
+- iPhones cannot save pictures above 16.7 megapixels from a browser, so larger results are reduced to that.
+- iOS pauses web apps in the background, so keep the app open during a job.
+
+## Develop
+
+```bash
+npm install
+npm run dev      # development
+npm test         # sizing, tiling and tone tests
+npm run build    # static site in dist/
+npm run preview  # serve the build, including offline support
+```
+
+Host `dist/` on any HTTPS static host. `vercel.json` and a GitHub Pages workflow are included. Installing and offline use need HTTPS.
+
+`src/worker.js` holds the AI and video pipeline, `src/plan.js` the sizing and tiling, `public/sw.js` the offline storage. `scripts/build_models.py` rebuilds the models from the official weights.
