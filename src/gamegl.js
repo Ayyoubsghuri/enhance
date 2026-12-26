@@ -1,7 +1,7 @@
 // "Game look": makes footage resemble an early-2000s 3D game. The picture is
 // rendered small, surfaces are flattened into painted textures, edges are kept
-// hard, colors get a warm-light / blue-shadow grade, and the result is dithered
-// to a limited palette like consoles of that time.
+// clean but soft, and exposure and color are pulled towards the dim, warm,
+// slightly brown light of games from that time.
 import { createProgram, createTexture } from './fastgl.js';
 
 const HEAD = `#version 300 es
@@ -46,29 +46,31 @@ void main(){
 }`;
 
 const FINISH = `${HEAD}
-uniform sampler2D raw;
-float bayer(ivec2 p){ int x=p.x&3, y=p.y&3, v=0; int e=x^y; v = ((e&1)<<3)|((y&1)<<2)|((e&2))|((y&2)>>1); return (float(v)+.5)/16.-.5; }
+uniform sampler2D raw; uniform float gamma;
 void main(){
   vec2 q = vec2(uv.x, 1.-uv.y), px = 1./size;
-  vec3 e = texture(t,q).rgb;
-  vec3 l = texture(t,q-vec2(px.x,0)).rgb, r = texture(t,q+vec2(px.x,0)).rgb, u = texture(t,q-vec2(0,px.y)).rgb, d = texture(t,q+vec2(0,px.y)).rgb;
-  vec3 lo = min(min(l,r),min(u,d)), hi = max(max(l,r),max(u,d));
-  vec3 c = clamp(e + (e*4.-l-r-u-d)*.7, min(lo,e)-.05, max(hi,e)+.05);
-  // Keep part of the fine surface detail, like a photo texture on a flat wall.
-  vec3 fine = texture(raw,uv).rgb;
-  c += clamp(luma(fine)-luma(e), -.09, .09)*.55;
-  // Light falls in a few broad steps, as on simple 3D models.
-  float y = luma(c), n = 9., st = (floor(y*n)+smoothstep(.25,.75,fract(y*n)))/n;
-  c *= mix(1., st/max(y,.02), .6*smoothstep(.04,.2,y));
-  if(color > .5){
-    c = mix(pow(c, vec3(1.16)), c*c*(3.-2.*c), .3);
-    y = luma(c);
-    float sat = max(max(c.r,c.g),c.b)-min(min(c.r,c.g),c.b);
-    c = mix(vec3(y), c, 1.+.4*(1.-sat));
-    c += mix(vec3(-.015,-.004,.035), vec3(.035,.008,-.055), smoothstep(.12,.7,y))*(1.-abs(2.*y-1.)*.5);
-    c += texture(b, q).rgb*vec3(.13,.095,.05);
+  vec3 e = texture(t,q).rgb, soft = e*4.;
+  for(int i=0;i<4;i++){
+    vec2 d = vec2(i<2?1:-1, (i&1)==0?1:-1);
+    soft += texture(t,q+d*px*.7).rgb*.8;
   }
-  c = floor(clamp(c,0.,1.)*40. + .5 + bayer(ivec2(uv*size))*.8)/40.;
+  soft /= 7.2; // smooth, anti-aliased borders instead of jagged paint patches
+  vec3 fine = texture(raw,uv).rgb;
+  // A little of the real surface comes back, like a low-resolution photo texture.
+  vec3 c = soft + clamp(luma(fine)-luma(soft), -.05, .05)*.16;
+  c = pow(clamp(c,0.,1.), vec3(gamma));
+  if(color > .5){
+    // Vegetation of that era is olive, never neon.
+    float green = max(0., c.g-max(c.r,c.b));
+    c += green*vec3(.42,-.2,.12);
+    float y = luma(c);
+    c = mix(vec3(y), c, 1.16);
+    c += texture(b,q).rgb*vec3(.1,.07,.03);
+    // Sunlit warmth in the middle, brown shadows, whites that never burn out.
+    c *= mix(vec3(1.05,1.,.93), vec3(1.), smoothstep(.45,.85,y));
+    c = vec3(.05,.034,.028) + c*vec3(.93,.945,.95);
+    c = mix(c, .62+(1.-exp(-(c-.62)*2.2))*.42, step(.62,c));
+  }
   o = vec4(clamp(mix(fine, c, amount),0.,1.), 1.);
 }`;
 
@@ -79,10 +81,12 @@ export class GameLook {
     this.small = new OffscreenCanvas(this.w, this.h);
     this.ctx = this.small.getContext('2d');
     this.ctx.imageSmoothingQuality = 'high';
+    this.tiny = new OffscreenCanvas(32, 32).getContext('2d', { willReadFrequently: true });
+    this.gamma = 0;
     this.canvas = new OffscreenCanvas(outW, outH);
     const gl = (this.gl = this.canvas.getContext('webgl2', { alpha: false, antialias: false, preserveDrawingBuffer: true }));
     if (!gl) throw new Error('This browser has no WebGL 2, which the game look needs.');
-    [this.paint, this.glow, this.finish] = [PAINT, GLOW, FINISH].map((f) => createProgram(gl, f, ['t', 'b', 'raw', 'size', 'amount', 'color', 'flip']));
+    [this.paint, this.glow, this.finish] = [PAINT, GLOW, FINISH].map((f) => createProgram(gl, f, ['t', 'b', 'raw', 'gamma', 'size', 'amount', 'color', 'flip']));
     this.raw = createTexture(gl);
     this.stages = [0, 1, 2].map(() => {
       const tex = createTexture(gl), fbo = gl.createFramebuffer();
@@ -92,6 +96,21 @@ export class GameLook {
       return { tex, fbo };
     });
     gl.bindVertexArray(gl.createVertexArray());
+  }
+
+  /** Brings the middle brightness of the scene near that of a game render.
+   *  Follows the footage slowly so the picture does not flicker, but jumps on a cut. */
+  exposure() {
+    this.tiny.drawImage(this.small, 0, 0, 32, 32);
+    const d = this.tiny.getImageData(0, 0, 32, 32).data, y = [];
+    for (let i = 0; i < d.length; i += 4) y.push((d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114) / 255);
+    y.sort((a, b) => a - b);
+    const mid = Math.min(0.9, Math.max(0.08, y[512]));
+    const want = Math.min(1.7, Math.max(0.85, Math.log(0.37) / Math.log(mid)));
+    const jump = !this.gamma || Math.abs(mid - this.mid) > 0.12;
+    this.gamma = jump ? want : this.gamma + (want - this.gamma) * 0.06;
+    this.mid = mid;
+    return this.gamma;
   }
 
   pass(prog, inputs, target, set = {}) {
@@ -113,9 +132,12 @@ export class GameLook {
     gl.bindTexture(gl.TEXTURE_2D, this.raw);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, this.small);
     this.pass(this.paint, [['t', this.raw]], a, { flip: 0 });
+    // Each pass merges more small detail into one surface.
+    this.pass(this.paint, [['t', a.tex]], c, { flip: 1 });
+    this.pass(this.paint, [['t', c.tex]], a, { flip: 1 });
     this.pass(this.paint, [['t', a.tex]], b, { flip: 1 });
     this.pass(this.glow, [['t', b.tex]], c);
-    this.pass(this.finish, [['t', b.tex], ['b', c.tex], ['raw', this.raw]], null, { amount: Math.min(1, strength * 1.18), color: color ? 1 : 0 });
+    this.pass(this.finish, [['t', b.tex], ['b', c.tex], ['raw', this.raw]], null, { amount: Math.min(1, strength * 1.18), color: color ? 1 : 0, gamma: color ? this.exposure() : 1 });
     return this.canvas;
   }
 
