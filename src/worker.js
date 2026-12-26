@@ -206,6 +206,11 @@ const jobs = {
     return { bitmap: canvas.transferToImageBitmap() };
   },
 
+  async forget({ before }) {
+    await dropRenders(await navigator.storage.getDirectory(), before);
+    return {};
+  },
+
   async probe({ file }) {
     const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS });
     try {
@@ -291,13 +296,20 @@ const jobs = {
   },
 };
 
+/** Deletes temporary video files started before that moment. */
+async function dropRenders(dir, before = Infinity) {
+  const names = [];
+  for await (const name of dir.keys()) if (name.startsWith('render-') && parseInt(name.slice(7), 10) < before) names.push(name);
+  for (const name of names) await dir.removeEntry(name).catch(() => {});
+}
+
 /** Streams the result to private on-device storage where the browser can, so a
  *  long 4K video does not have to fit in memory. */
 async function openSink(ext) {
   const type = `video/${ext}`;
   try {
     const dir = await navigator.storage.getDirectory();
-    for await (const name of dir.keys()) if (name.startsWith('render-')) await dir.removeEntry(name).catch(() => {});
+    await dropRenders(dir);
     const name = `render-${Date.now()}.${ext}`;
     const handle = await dir.getFileHandle(name, { create: true });
     const writable = await handle.createWritable();
@@ -363,7 +375,7 @@ function gameEnhancer({ scale, strength, color, quality }, w, h) {
 self.onmessage = async ({ data: { id, type, args } }) => {
   if (type === 'init') { ({ modelBase, mobile, single, testTile } = args); return; }
   if (type === 'cancel') { cancelled = true; conversion?.cancel().catch(() => {}); return; }
-  cancelled = false;
+  if (type !== 'forget') cancelled = false;
   try {
     const value = await jobs[type](args, (v) => self.postMessage({ id, progress: v }));
     const transfer = Object.values(value).filter((v) => v instanceof ImageBitmap);

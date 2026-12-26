@@ -2,8 +2,8 @@ import '@fontsource-variable/dm-sans';
 import './style.css';
 import { $, $$, compare, esc, exportFiles, icon, segmented, sheet, slider, toast, toggle } from './dom.js';
 import { clearItems, getFile, getItem, listItems, removeItem } from './db.js';
-import { engineInfo, isMobile } from './engine.js';
-import { engineFiles, install, isInstalled, makeOffline, startServiceWorker } from './offline.js';
+import { engineInfo, isMobile, run } from './engine.js';
+import { engineFiles, install, isInstalled, keepsLibrary, makeOffline, startServiceWorker } from './offline.js';
 import { formatBytes } from './plan.js';
 import { photoScreen } from './photo.js';
 import { settings } from './settings.js';
@@ -66,7 +66,7 @@ const screens = {
   },
 
   async home(root) {
-    const items = await listItems().catch(() => []);
+    const items = keepsLibrary ? await listItems().catch(() => []) : [];
     root.innerHTML = `
       <header class="brand"><h1>Enhance</h1>
         ${isInstalled() ? '' : `<button class="pill btnlike" type="button" id="install">${icon('install')} Install</button>`}
@@ -107,8 +107,8 @@ const screens = {
         ${segmented('format', 'Save photos as', [['jpg', 'JPEG'], ['png', 'PNG, larger']], settings.format)}</form>
       <section class="card group"><h2>This device</h2>
         <div class="item"><i>${icon('spark')}</i><span>AI runs on</span><small id="gpu">Checking…</small></div>
-        <div class="item"><i>${icon('library')}</i><span>Library</span><small id="used"></small></div>
-        <button class="item" type="button" id="clear"><i>${icon('trash')}</i><span>Delete everything in the library</span>${icon('next')}</button></section>
+        ${keepsLibrary ? `<div class="item"><i>${icon('library')}</i><span>Library</span><small id="used"></small></div>
+        <button class="item" type="button" id="clear"><i>${icon('trash')}</i><span>Delete everything in the library</span>${icon('next')}</button>` : `<div class="item"><i>${icon('lock')}</i><span>Finished files</span><small>Not kept in the browser</small></div>`}</section>
       <section class="card group"><h2>About</h2>
         <button class="item" type="button" id="privacy"><i>${icon('lock')}</i><span>Privacy</span>${icon('next')}</button>
         <button class="item" type="button" id="credits"><i>${icon('code')}</i><span>Open-source credits</span>${icon('next')}</button></section></div>`;
@@ -119,9 +119,9 @@ const screens = {
       if (name === 'color') settings.color = checked;
       if (name === 'format') settings.format = value;
     };
-    $('#privacy', root).onclick = () => sheet('<h2>Privacy</h2><p>Your photos and videos are opened, enhanced and saved inside this app on your device. They are never sent anywhere, and there are no accounts, ads or tracking.</p><p>Deleting the app or clearing the browser’s data also deletes your library, so save anything you want to keep to Photos.</p><button class="btn" data-close>Close</button>');
+    $('#privacy', root).onclick = () => sheet(`<h2>Privacy</h2><p>Your photos and videos are opened and enhanced on your device. They are never sent anywhere, and there are no accounts, ads or tracking.</p><p>${keepsLibrary ? 'Finished files are kept in your library on this device. Deleting the app also deletes your library, so save anything you want to keep to Photos.' : 'In the browser, finished files are not kept: save each one before you leave its page. The installed app has a library on your device.'}</p><button class="btn" data-close>Close</button>`);
     $('#credits', root).onclick = () => sheet(`<h2>Credits</h2><p>AI models: <b>Real-ESRGAN</b> (realesr-general-x4v3) by Xintao Wang and others, BSD 3-Clause.</p><p>Inspired by <b>NextGenUp</b> by Ripon Chandra Malo, MIT.</p><p>Built with ONNX Runtime Web (MIT), Mediabunny (MPL 2.0) and DM Sans (OFL).</p><p>Sample photos: Chelsea the cat and Coffee from scikit-image, and the SciPy raccoon, all public domain or CC0.</p><button class="btn" data-close>Close</button>`);
-    $('#clear', root).onclick = () => {
+    if (keepsLibrary) $('#clear', root).onclick = () => {
       const d = sheet('<h2>Delete everything in the library?</h2><p class="note">This cannot be undone. Files you already saved to Photos or Downloads stay.</p><button class="btn danger" id="yes">Delete all</button><button class="btn ghost" data-close>Keep</button>');
       $('#yes', d).onclick = async () => { await clearItems(); d.close(); toast('Library deleted.'); usage(); };
     };
@@ -129,7 +129,7 @@ const screens = {
       const items = await listItems().catch(() => []);
       if ($('#used', root)) $('#used', root).textContent = items.length ? `${items.length} ${items.length === 1 ? 'file' : 'files'}, ${formatBytes(items.reduce((n, i) => n + i.size, 0))}` : 'Empty';
     };
-    usage();
+    if (keepsLibrary) usage();
     engineInfo().then((v) => ({ cpu: 'Processor', gpu16: 'Graphics chip, fast mode', gpu32: 'Graphics chip' })[v.backend], () => 'Not available').then((t) => { if ($('#gpu', root)) $('#gpu', root).textContent = t; });
     const status = async () => {
       const files = await engineFiles().catch(() => null), text = $('#offline', root), btn = $('#offbtn', root), bar = $('#obar', root);
@@ -189,8 +189,10 @@ nav.innerHTML = `<div class="bar4">
   <button type="button" data-go="home">${icon('home')}<span>Home</span></button>
   <button type="button" data-pick="photo" aria-label="Enhance a photo">${icon('photo')}</button>
   <button type="button" data-pick="video" aria-label="Enhance a video">${icon('video')}</button>
-  <button type="button" data-go="library">${icon('library')}<span>Library</span></button></div>
+  ${keepsLibrary ? `<button type="button" data-go="library">${icon('library')}<span>Library</span></button>` : ''}</div>
   <button class="round add" type="button" data-pick="any" aria-label="Choose a photo or video">${icon('plus')}</button>`;
+
+if (!keepsLibrary) delete screens.library;
 
 async function render() {
   const mine = ++turn;
@@ -213,5 +215,7 @@ async function render() {
 addEventListener('hashchange', render);
 startServiceWorker(() => !opened);
 render();
+// Clear any temporary video left by a closed tab; an hour spares one still in use.
+if (!keepsLibrary && navigator.storage?.getDirectory) setTimeout(() => { if (!opened) run('forget', { before: Date.now() - 3600e3 }).catch(() => {}); }, 3000);
 // Quietly finish the offline download, except where the person is saving data.
 if (settings.welcomed && !navigator.connection?.saveData) setTimeout(() => makeOffline().catch(() => {}), 1500);

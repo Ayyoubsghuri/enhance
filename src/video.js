@@ -2,6 +2,7 @@ import { $, compare, canvasBlob, exportFiles, fitWithin, progressPanel, readPane
 import { cancel, engineInfo, isMobile, run, stayAwake } from './engine.js';
 import { formatBytes, formatTime, gameShort, gameSize, planSize, tileCount, videoScale } from './plan.js';
 import { getFile, saveItem } from './db.js';
+import { keepsLibrary } from './offline.js';
 import { settings } from './settings.js';
 
 const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
@@ -20,6 +21,9 @@ export async function videoScreen(root, { files: [file], preset }, go) {
     if (busy) cancel();
     URL.revokeObjectURL(url);
     if (resultUrl) URL.revokeObjectURL(resultUrl);
+    // The minute lets a download that just started finish reading the file.
+    const before = Date.now();
+    if (!keepsLibrary && resultUrl) setTimeout(() => run('forget', { before }).catch(() => {}), 60000);
   };
   if (!('VideoEncoder' in window)) {
     panel.innerHTML = '<p class="note">This browser cannot edit video. On iPhone, update to iOS 17 or later. On a computer, use a current Chrome, Edge or Safari.</p>';
@@ -118,7 +122,7 @@ export async function videoScreen(root, { files: [file], preset }, go) {
       const name = `${file.name.replace(/\.[^.]+$/, '')}-${o.mode === 'game' ? 'game' : 'enhanced'}.${r.ext}`;
       let out = new File([r.blob], name, { type: r.blob.type });
       const id = crypto.randomUUID?.() ?? String(Math.random());
-      try {
+      if (keepsLibrary) try {
         await saveItem({ id, kind: 'video', name, w: r.w, h: r.h, size: out.size, thumb: await poster(o), at: Date.now() }, out);
         out = (await getFile(id)) ?? out;
       } catch { toast('Not kept in your library: storage is full. Save it now.', 6000); }
@@ -131,7 +135,7 @@ export async function videoScreen(root, { files: [file], preset }, go) {
       act.innerHTML = `<button class="btn" type="button" id="save">${isMobile ? 'Save to Photos' : 'Download'} · ${formatBytes(out.size)}</button><button class="btn ghost" type="button" id="again">Change settings</button>`;
       $('#save', act).onclick = () => exportFiles([out], isMobile);
       $('#again', act).onclick = () => { video.src = url; describe(); showStart(); };
-      $('#note', panel).innerHTML = `Done. <b>${r.w} × ${r.h}</b>, saved in your library.`;
+      $('#note', panel).innerHTML = `Done. <b>${r.w} × ${r.h}</b>${keepsLibrary ? ', saved in your library.' : '. The browser keeps no copy: save it before you leave this page.'}`;
       if (r.lostAudio) toast('The sound track could not be kept on this browser.', 7000);
     } catch (e) {
       if (!alive) return;

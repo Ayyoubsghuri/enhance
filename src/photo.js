@@ -3,6 +3,7 @@ import { MAX_PIXELS, cancel, engineInfo, isMobile, run, stayAwake } from './engi
 import { formatTime, planSize, tileCount } from './plan.js';
 import { applyTone, measureTone } from './tone.js';
 import { saveItem } from './db.js';
+import { keepsLibrary } from './offline.js';
 import { settings } from './settings.js';
 
 const VIEW = 2048;
@@ -68,6 +69,7 @@ async function encode(canvas, file, alpha) {
 }
 
 async function remember(id, file, canvas) {
+  if (!keepsLibrary) return;
   const [w, h] = fitWithin(canvas.width, canvas.height, 480);
   const thumb = await canvasBlob(toCanvas(canvas, w, h), 'image/jpeg', 0.8);
   await saveItem({ id, kind: 'photo', name: file.name, w: canvas.width, h: canvas.height, size: file.size, thumb, at: Date.now() }, file);
@@ -124,6 +126,7 @@ export async function photoScreen(root, { files, preset }, go) {
     if (capped) t += `. That is the largest picture this ${isMobile ? 'phone' : 'browser'} can save.`;
     if (info) t += `<br>${batch ? `First of ${files.length} photos: a` : 'A'}bout ${formatTime((tileCount(p.inW, p.inH, info.tile, info.pad) * info.tileMs * 1.15) / 1000)}${info.backend === 'cpu' ? '. This browser has no graphics acceleration for AI, so Fast is recommended.' : ''}`;
     else t += '<br>Starting the AI…';
+    if (!keepsLibrary && (ai || batch)) t += '<br>The browser keeps no copy: save before you leave this page.';
     $('#note', panel).innerHTML = t;
   };
   const act = $('#act', panel);
@@ -165,6 +168,7 @@ export async function photoScreen(root, { files, preset }, go) {
       ai?.close();
       ai = result;
       refresh();
+      describe();
       scrollTo({ top: 0, behavior: 'smooth' });
       lock(false);
       prepare(0);
@@ -179,6 +183,7 @@ export async function photoScreen(root, { files, preset }, go) {
   async function startBatch() {
     lock(true);
     let i = 0, stop = false, failed = 0;
+    const finished = [];
     const update = progressPanel(act, 'Enhancing', () => { stop = true; cancel(); });
     await stayAwake(async () => {
       for (; i < files.length && !stop && alive; i++) {
@@ -189,7 +194,9 @@ export async function photoScreen(root, { files, preset }, go) {
           const a = hasAlpha(files[i], canvas);
           const full = compose(canvas, bmp, bmp.width, bmp.height, { ...opts(), tone: toneOf(canvas), alpha: a });
           bmp.close();
-          await remember(crypto.randomUUID?.() ?? `${id}-${i}`, await encode(full, files[i], a), full);
+          const file = await encode(full, files[i], a);
+          await remember(crypto.randomUUID?.() ?? `${id}-${i}`, file, full);
+          finished.push(file);
           full.width = 0;
           if (i) canvas.width = 0;
         } catch (e) { if (!e.cancelled) { failed++; toast(`${esc(files[i].name)}: ${e.message}`, 6000); } }
@@ -198,7 +205,10 @@ export async function photoScreen(root, { files, preset }, go) {
     lock(false);
     if (!alive) return;
     if (failed) toast(`${failed} of ${files.length} photos could not be enhanced.`, 6000);
-    if (stop) showStart(); else go('library');
+    if (keepsLibrary) { if (stop) showStart(); else go('library'); return; }
+    if (!finished.length) return showStart();
+    act.innerHTML = `<button class="btn" type="button" id="save">${isMobile ? 'Save' : 'Download'} ${finished.length} ${finished.length === 1 ? 'photo' : 'photos'}</button>`;
+    $('#save', act).onclick = () => exportFiles(finished, isMobile);
   }
 
   panel.oninput = (e) => {

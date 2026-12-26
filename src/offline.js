@@ -4,6 +4,9 @@ import { isIOS } from './engine.js';
 
 export const isInstalled = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 
+/** Only the installed app keeps finished files. In a browser tab people download them. */
+export const keepsLibrary = isInstalled();
+
 let prompt = null;
 addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); prompt = e; });
 
@@ -64,7 +67,7 @@ export function startServiceWorker(canReload) {
   navigator.serviceWorker.register('./sw.js').then((reg) => {
     const offer = () => {
       if (!reg.waiting || !navigator.serviceWorker.controller) return;
-      const d = sheet('<h2>An update is ready</h2><p class="note">It takes a second. Your library stays as it is.</p><button class="btn" id="up">Update now</button><button class="btn ghost" data-close>Later</button>');
+      const d = sheet(`<h2>An update is ready</h2><p class="note">It takes a second.${keepsLibrary ? ' Your library stays as it is.' : ''}</p><button class="btn" id="up">Update now</button><button class="btn ghost" data-close>Later</button>`);
       d.querySelector('#up').onclick = () => reg.waiting.postMessage('activate');
     };
     if (canReload()) offer();
