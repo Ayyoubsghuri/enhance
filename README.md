@@ -3,7 +3,7 @@
 An installable web app that sharpens, denoises and upscales photos and videos on the device itself. Nothing is uploaded, and it works offline after the first visit.
 
 - **Photos:** AI detail or heavy-noise removal, same size / 2× / 4×, strength, auto light and color, before/after with zoom, several photos at once.
-- **Videos:** *Fast* (GPU sharpening, light denoise, upscaling) or *AI detail* (Real-ESRGAN on every frame) or *Game look* (early-2000s 3D game style; *Classic* filter or our own small trained *AI model*), up to 4K, trim, sound kept.
+- **Videos:** *Fast* (GPU sharpening, light denoise, upscaling) or *AI detail* (a small AI model on every frame) or *Game look* (early-2000s 3D game style; *Classic* filter or our own small trained *AI model*), up to 4K, trim, sound kept.
 - **Library:** the installed app keeps finished files on that device. In a browser tab nothing is kept; people download each result.
 
 ## Install on a phone
@@ -31,4 +31,4 @@ npm run preview  # serve the build, including offline support
 
 Host `dist/` on any HTTPS static host. `vercel.json` and a GitHub Pages workflow are included. Installing and offline use need HTTPS.
 
-`src/worker.js` holds the AI and video pipeline, `src/plan.js` the sizing and tiling, `public/sw.js` the offline storage. `scripts/build_models.py` rebuilds the models from the official weights.
+`src/worker.js` holds the AI and video pipeline, `src/plan.js` the sizing and tiling, `public/sw.js` the offline storage. `scripts/build_models.py` and `scripts/build_2x_models.py` rebuild the models from their weights.

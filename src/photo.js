@@ -1,6 +1,6 @@
 import { $, canvasBlob, compare, esc, exportFiles, fitWithin, progressPanel, readPanel, segmented, slider, toCanvas, toast, toggle } from './dom.js';
 import { MAX_PIXELS, cancel, engineInfo, isMobile, run, stayAwake } from './engine.js';
-import { formatTime, planSize, tileCount } from './plan.js';
+import { aiSeconds, formatTime, MODELS, photoModel, planSize } from './plan.js';
 import { applyTone, measureTone } from './tone.js';
 import { saveItem } from './db.js';
 import { keepsLibrary } from './offline.js';
@@ -77,7 +77,8 @@ async function remember(id, file, canvas) {
 
 const aiPass = async (canvas, o, onProgress) => {
   const bitmap = await createImageBitmap(canvas);
-  return (await run('photo', { bitmap, scale: o.scale, quality: o.quality, model: o.model, maxPixels: MAX_PIXELS }, { onProgress, transfer: [bitmap] })).bitmap;
+  const r = await run('photo', { bitmap, scale: o.scale, quality: o.level, model: o.model, maxPixels: MAX_PIXELS }, { onProgress, transfer: [bitmap] });
+  return Object.assign(r.bitmap, { outW: r.w, outH: r.h });
 };
 
 export async function photoScreen(root, { files, preset }, go) {
@@ -101,9 +102,9 @@ export async function photoScreen(root, { files, preset }, go) {
   const [vw, vh] = fitWithin(src.width, src.height, VIEW);
   const small = src.width * src.height < 2.5e6;
   panel.innerHTML = `
-    ${segmented('model', 'Fix', [['general', 'Detail'], ['denoise', 'Heavy noise']], preset === 'denoise' ? 'denoise' : 'general')}
+    ${segmented('model', 'Fix', [['detail', 'Detail'], ['denoise', 'Heavy noise']], preset === 'denoise' ? 'denoise' : 'detail')}
     ${segmented('scale', 'Size', [[1, 'Same'], [2, '2×'], [4, '4×']], small && preset !== 'denoise' ? 2 : 1)}
-    ${segmented('quality', 'Quality', [['fast', 'Fast'], ['best', 'Best']], 'best')}
+    ${segmented('quality', 'Quality', [['fast', 'Fast'], ['best', 'Best']], 'fast')}
     ${slider('strength', 'AI strength', settings.strength)}
     ${toggle('color', 'Auto light and color', settings.color)}
     <p class="note" id="note"></p>
@@ -116,15 +117,18 @@ export async function photoScreen(root, { files, preset }, go) {
 
   const opts = () => {
     const f = readPanel(panel);
-    return { model: f.get('model'), scale: +f.get('scale'), quality: f.get('quality'), strength: f.get('strength') / 100, color: f.has('color'), tone, alpha };
+    const model = photoModel(f.get('model'), f.get('quality'));
+    // Only the noise remover works at reduced size in Fast; the others keep every pixel.
+    const level = model === 'denoise' ? f.get('quality') : 'best';
+    return { model, level, scale: +f.get('scale'), strength: f.get('strength') / 100, color: f.has('color'), tone, alpha };
   };
   let info = null;
   const describe = () => {
-    const o = opts(), p = planSize(src.width, src.height, o.scale, { quality: o.quality, maxPixels: MAX_PIXELS });
+    const o = opts(), p = planSize(src.width, src.height, o.scale, { up: MODELS[o.model].up, quality: o.level, maxPixels: MAX_PIXELS });
     const capped = p.outW < photo.w * o.scale * 0.97;
     let t = `${photo.w} × ${photo.h} to <b>${p.outW} × ${p.outH}</b>`;
     if (capped) t += `. That is the largest picture this ${isMobile ? 'phone' : 'browser'} can save.`;
-    if (info) t += `<br>${batch ? `First of ${files.length} photos: a` : 'A'}bout ${formatTime((tileCount(p.inW, p.inH, info.tile, info.pad) * info.tileMs * 1.15) / 1000)}${info.backend === 'cpu' ? '. This browser has no graphics acceleration for AI, so Fast is recommended.' : ''}`;
+    if (info) t += `<br>${batch ? `First of ${files.length} photos: a` : 'A'}bout ${formatTime(aiSeconds(p.inW, p.inH, o.model, info) * 1.1)}${info.backend === 'cpu' && o.model !== 'lite' ? '. This browser has no graphics acceleration for AI, so Fast is recommended.' : ''}`;
     else t += '<br>Starting the AI…';
     if (!keepsLibrary && (ai || batch)) t += '<br>The browser keeps no copy: save before you leave this page.';
     $('#note', panel).innerHTML = t;
@@ -146,7 +150,7 @@ export async function photoScreen(root, { files, preset }, go) {
     clearTimeout(timer);
     timer = setTimeout(async () => {
       try {
-        const full = compose(src, ai, ai.width, ai.height, opts());
+        const full = compose(src, ai, ai.outW, ai.outH, opts());
         const file = await encode(full, files[0], alpha);
         if (mine !== stamp || !alive) return;
         ready = file;
@@ -192,7 +196,7 @@ export async function photoScreen(root, { files, preset }, go) {
           const { canvas } = i ? await decodePhoto(files[i]) : { canvas: src };
           const bmp = await aiPass(canvas, opts(), (v) => update((i + v) / files.length, formatTime));
           const a = hasAlpha(files[i], canvas);
-          const full = compose(canvas, bmp, bmp.width, bmp.height, { ...opts(), tone: toneOf(canvas), alpha: a });
+          const full = compose(canvas, bmp, bmp.outW, bmp.outH, { ...opts(), tone: toneOf(canvas), alpha: a });
           bmp.close();
           const file = await encode(full, files[i], a);
           await remember(crypto.randomUUID?.() ?? `${id}-${i}`, file, full);
@@ -223,8 +227,6 @@ export async function photoScreen(root, { files, preset }, go) {
   engineInfo().then((v) => {
     if (!alive) return;
     info = v;
-    // Without a GPU a big photo takes minutes at full quality.
-    if (v.backend === 'cpu' && !busy && !ai && src.width * src.height > 1e6) $('input[value=fast]', panel).checked = true;
     describe();
   }, (e) => { if (alive) $('#note', panel).textContent = e.message; });
 

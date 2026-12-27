@@ -5,7 +5,7 @@ import {
   ALL_FORMATS, BlobSource, BufferTarget, Conversion, Input, Mp4OutputFormat, Output,
   QUALITY_HIGH, StreamTarget, VideoSampleSink, WebMOutputFormat, canEncodeAudio, getFirstEncodableVideoCodec,
 } from 'mediabunny';
-import { gameShort, gameSize, planSize, tileAxis } from './plan.js';
+import { MODELS, gameShort, gameSize, fitTile, planSize, tileAxis } from './plan.js';
 import { FastEnhancer } from './fastgl.js';
 import { GameLook } from './gamegl.js';
 
@@ -17,8 +17,6 @@ class Cancelled extends Error {}
 const absolute = (u) => new URL(u, self.location.href).href;
 
 /* ---------- AI engine ---------- */
-
-const PAD = 14;
 
 async function openSession(backend, model) {
   const file = `${model}-${backend === 'gpu16' ? 'fp16' : 'fp32'}.onnx`;
@@ -41,7 +39,7 @@ async function selfTest(session, tile) {
   }
   const once = async () => {
     const { output } = await session.run({ input: new ort.Tensor('float32', input, [1, 3, tile, tile]) });
-    const d = output.data, W = tile * 4;
+    const d = output.data, W = tile * 2;
     for (let y = 16; y < W; y += 61) for (let x = 16; x < W; x += 53) {
       const i = y * W + x;
       if (!(Math.abs(d[i] - x / W) < 0.15 && Math.abs(d[W * W + i] - y / W) < 0.15)) throw new Error('GPU self-test failed');
@@ -68,12 +66,15 @@ async function startEngine() {
   } catch { /* no usable GPU */ }
   let last;
   for (const backend of order) {
-    const tile = backend === 'cpu' ? 128 : testTile || 256;
+    // Large tiles waste less on overlap; slow networks get smaller ones so Cancel stays quick.
+    const tiles = testTile ? { lite: testTile, nerve: testTile, denoise: testTile }
+      : backend === 'cpu' ? { lite: 768, nerve: 192, denoise: 192 } : { lite: 768, nerve: 384, denoise: 256 };
+    const probe = Math.min(384, tiles.lite);
     let session;
     try {
-      session = await openSession(backend, 'general');
-      const tileMs = await selfTest(session, tile);
-      return { backend, tile, tileMs, sessions: { general: session } };
+      session = await openSession(backend, 'lite');
+      const ms = await selfTest(session, probe);
+      return { backend, tiles, msPerMP: ms / (probe ** 2 * 1e-6), sessions: { lite: session } };
     } catch (e) {
       console.warn(`[engine] ${backend} unavailable:`, e);
       last = e;
@@ -97,46 +98,60 @@ const { port1, port2 } = new MessageChannel();
 const breathe = () => new Promise((res) => { port1.onmessage = res; port2.postMessage(0); });
 
 /** Runs the network over `src` (RGBA pixels) tile by tile. Every finished piece
- *  is handed to `emit(ImageData, x, y)` in output coordinates. */
+ *  is handed to `emit(ImageData, x, y)` in network-output coordinates. */
 async function runTiles(src, div, model, emit, onTile) {
   const eng = await getEngine();
   const session = await getSession(eng, model);
-  const { width: w, height: h, data } = src, { tile } = eng;
-  const n = tile * tile, input = new Float32Array(n * 3);
-  const xs = tileAxis(w, tile, PAD), ys = tileAxis(h, tile, PAD);
-  const mul = 4 / div, W = tile * 4, plane = W * W, norm = 255 / (div * div);
-  let done = 0;
-  for (const ty of ys) for (const tx of xs) {
-    await breathe();
-    if (cancelled) throw new Cancelled();
-    for (let y = 0, i = 0; y < tile; y++) {
+  const { up, pad } = MODELS[model], max = eng.tiles[model];
+  const { width: w, height: h, data } = src;
+  const tw = fitTile(w, max, pad), th = fitTile(h, max, pad), n = tw * th;
+  const xs = tileAxis(w, tw, pad), ys = tileAxis(h, th, pad);
+  // The 2x networks can return the box-reduced picture themselves: 4x less to copy.
+  const reduced = up === 2 && div === 2, name = reduced ? 'same' : 'output';
+  const mul = up / div, box = reduced ? 1 : div, W = tw * mul * box, plane = W * th * mul * box, norm = 255 / (box * box);
+
+  const infer = async ({ tx, ty }) => {
+    const input = new Float32Array(n * 3);
+    for (let y = 0, i = 0; y < th; y++) {
       const row = Math.min(h - 1, ty.start + y) * w;
-      for (let x = 0; x < tile; x++, i++) {
+      for (let x = 0; x < tw; x++, i++) {
         const p = (row + Math.min(w - 1, tx.start + x)) * 4;
         input[i] = data[p] / 255;
         input[n + i] = data[p + 1] / 255;
         input[2 * n + i] = data[p + 2] / 255;
       }
     }
-    const t = performance.now();
-    const { output } = await session.run({ input: new ort.Tensor('float32', input, [1, 3, tile, tile]) });
-    const o = output.data;
-    eng.tileMs += (performance.now() - t - eng.tileMs) * 0.2;
-    const pw = (tx.to - tx.from) * mul, ph = (ty.to - ty.from) * mul;
+    return (await session.run({ input: new ort.Tensor('float32', input, [1, 3, th, tw]) }, [name]))[name];
+  };
+  const finish = ({ tx, ty }, output) => {
+    const o = output.data, pw = (tx.to - tx.from) * mul, ph = (ty.to - ty.from) * mul;
     const piece = new ImageData(pw, ph), out = piece.data;
-    const ox = (tx.from - tx.start) * 4, oy = (ty.from - ty.start) * 4;
+    const ox = (tx.from - tx.start) * mul * box, oy = (ty.from - ty.start) * mul * box;
     for (let y = 0, q = 0; y < ph; y++) for (let x = 0; x < pw; x++, q += 4) {
       let r = 0, g = 0, b = 0;
-      for (let j = 0; j < div; j++) {
-        let k = (oy + y * div + j) * W + ox + x * div;
-        for (let i = 0; i < div; i++, k++) { r += o[k]; g += o[plane + k]; b += o[2 * plane + k]; }
+      for (let j = 0; j < box; j++) {
+        let k = (oy + y * box + j) * W + ox + x * box;
+        for (let i = 0; i < box; i++, k++) { r += o[k]; g += o[plane + k]; b += o[2 * plane + k]; }
       }
       out[q] = r * norm; out[q + 1] = g * norm; out[q + 2] = b * norm; out[q + 3] = 255;
     }
     output.dispose();
     emit(piece, tx.from * mul, ty.from * mul);
-    onTile?.(++done / (xs.length * ys.length));
+  };
+
+  const todo = ys.flatMap((ty) => xs.map((tx) => ({ tx, ty })));
+  let ready = null;
+  for (const [i, job] of todo.entries()) {
+    await breathe();
+    if (cancelled) { ready?.output.dispose(); throw new Cancelled(); }
+    // While the graphics chip works on this tile, the previous one is written out.
+    const running = infer(job);
+    running.catch(() => {});
+    if (ready) finish(ready.job, ready.output);
+    ready = { job, output: await running };
+    onTile?.((i + 1) / todo.length);
   }
+  finish(ready.job, ready.output);
 }
 
 /** The trained Game Look model over one whole picture (RGBA in, RGBA out). */
@@ -192,18 +207,18 @@ function pixels(source, w, h) {
 
 const jobs = {
   async engine() {
-    const { backend, tile, tileMs } = await getEngine();
-    return { backend, tile, tileMs, pad: PAD };
+    const { backend, tiles, msPerMP } = await getEngine();
+    return { backend, tiles, msPerMP };
   },
 
   /** AI pass over one photo. Strength and colour are applied later by the page. */
   async photo({ bitmap, scale, quality, maxPixels, model }, progress) {
-    const p = planSize(bitmap.width, bitmap.height, scale, { quality, maxPixels });
+    const p = planSize(bitmap.width, bitmap.height, scale, { up: MODELS[model].up, quality, maxPixels });
     const src = pixels(bitmap, p.inW, p.inH);
     bitmap.close();
-    const canvas = new OffscreenCanvas(p.outW, p.outH), c = context(canvas);
+    const canvas = new OffscreenCanvas(p.netW, p.netH), c = context(canvas);
     await runTiles(src, p.div, model, (piece, x, y) => c.putImageData(piece, x, y), progress);
-    return { bitmap: canvas.transferToImageBitmap() };
+    return { bitmap: canvas.transferToImageBitmap(), w: p.outW, h: p.outH };
   },
 
   async forget({ before }) {
@@ -327,12 +342,12 @@ async function openSink(ext) {
 
 function frameEnhancer({ mode, look, scale, strength, color, model, quality }, w, h) {
   if (mode === 'game' && look === 'ai') return gameEnhancer({ scale, strength, color, quality }, w, h);
-  const p = planSize(w, h, scale, { quality, even: true });
-  const { outW, outH } = p;
+  const p = planSize(w, h, scale, { up: MODELS[model].up, quality, even: true });
+  const { outW, outH, netW, netH } = p;
   const srcCanvas = new OffscreenCanvas(w, h), sc = context(srcCanvas);
-  const gl = mode === 'game' ? new GameLook(w, h, outW, outH) : mode === 'fast' || color ? new FastEnhancer(outW, outH) : null;
+  const gl = mode === 'game' ? new GameLook(w, h, outW, outH) : mode === 'fast' || color || netW !== outW ? new FastEnhancer(outW, outH) : null;
   let ai, ac;
-  if (mode === 'ai') { ai = new OffscreenCanvas(outW, outH); ac = context(ai); }
+  if (mode === 'ai') { ai = new OffscreenCanvas(netW, netH); ac = context(ai); }
   const run = async (sample) => {
     sample.draw(sc, 0, 0, w, h); // applies rotation
     if (mode !== 'ai') return gl.render(srcCanvas, w, h, { strength, color });
@@ -340,9 +355,9 @@ function frameEnhancer({ mode, look, scale, strength, color, model, quality }, w
     await runTiles(pixels(srcCanvas, p.inW, p.inH), p.div, model, (piece, x, y) => ac.putImageData(piece, x, y));
     if (strength < 1) {
       ac.globalAlpha = 1 - strength;
-      ac.drawImage(srcCanvas, 0, 0, outW, outH);
+      ac.drawImage(srcCanvas, 0, 0, netW, netH);
     }
-    return color ? gl.render(ai, outW, outH, { strength: 0, color }) : ai;
+    return gl ? gl.render(ai, netW, netH, { strength: 0, color }) : ai;
   };
   return Object.assign(run, { source: srcCanvas, outW, outH, dispose: () => gl?.dispose() });
 }

@@ -40,7 +40,7 @@ export function run(type, args = {}, { onProgress, transfer = [] } = {}) {
 export const cancel = () => worker?.postMessage({ type: 'cancel' });
 
 let info;
-/** { backend, tile, tileMs, pad } — loads the AI on first call. */
+/** { backend, tiles, msPerMP } — loads the AI on first call. */
 export const engineInfo = () => (info ??= run('engine').catch((e) => {
   if (single || !self.crossOriginIsolated || pending.size) throw e;
   // Some phones cannot give the engine shared memory: start over on one thread.

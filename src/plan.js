@@ -1,21 +1,41 @@
 // Pure sizing and tiling maths, shared by the UI (labels, time estimates) and the worker.
 
-/** The network always outputs 4x its input. `div` is the whole-number box
- *  reduction applied afterwards, so output = input * 4 / div with no resampling
- *  seams. Returns the network input size and the exact output size. */
-export function planSize(srcW, srcH, scale, { quality = 'best', maxPixels = Infinity, even = false } = {}) {
-  let s = Math.min(scale, Math.sqrt(maxPixels / (srcW * srcH)));
+/** The bundled networks. `up`: how much each enlarges. `pad`: overlap between
+ *  tiles. `cost`: time per pixel compared with `lite`. */
+export const MODELS = {
+  lite: { up: 2, pad: 24, cost: 1 },
+  nerve: { up: 2, pad: 24, cost: 24 },
+  denoise: { up: 4, pad: 14, cost: 16 },
+};
+export const photoModel = (fix, quality) => (fix === 'denoise' ? 'denoise' : quality === 'best' ? 'nerve' : 'lite');
+/** Larger video frames are read at half size, or they would take far too long. */
+export const videoQuality = (w, h, backend) => (w * h > (backend === 'cpu' ? 0.5e6 : 2.2e6) ? 'fast' : 'best');
+
+/** Network output = input * up / div, where `div` is a whole-number box reduction,
+ *  so there is no resampling seam. The network never sees a picture larger than
+ *  the source: bigger enlargements are finished by smooth scaling (net -> out). */
+export function planSize(srcW, srcH, scale, { up = 2, quality = 'best', maxPixels = Infinity, even = false } = {}) {
+  const s = Math.min(scale, Math.sqrt(maxPixels / (srcW * srcH)));
   const enough = quality === 'best' ? 0.9 : 0.45;
-  const div = [1, 2, 4].find((d) => (s * d) / 4 >= enough) ?? 4;
-  const mul = 4 / div; // output pixels per network-input pixel
-  const fit = (v) => {
-    let n = Math.max(1, Math.floor((v * s) / mul + 1e-6));
-    if (even && (n * mul) % 2) n = Math.max(2, n - 1);
-    return n;
-  };
-  const inW = fit(srcW), inH = fit(srcH);
-  return { inW, inH, div, outW: inW * mul, outH: inH * mul };
+  const div = [1, 2, 4].find((d) => d <= up && (s * d) / up >= enough) ?? up;
+  const mul = up / div; // output pixels per network-input pixel
+  const trim = (n, step) => (even && (n * step) % 2 ? Math.max(2, n - 1) : Math.max(1, n));
+  if (s > mul * 1.001) {
+    const outW = trim(Math.floor(srcW * s + 1e-6), 1), outH = trim(Math.floor(srcH * s + 1e-6), 1);
+    return { inW: srcW, inH: srcH, div, netW: srcW * mul, netH: srcH * mul, outW, outH };
+  }
+  const fit = (v) => trim(Math.floor((v * s) / mul + 1e-6), mul);
+  const inW = fit(srcW), inH = fit(srcH), netW = inW * mul, netH = inH * mul;
+  return { inW, inH, div, netW, netH, outW: netW, outH: netH };
 }
+
+/** Seconds of AI work for a picture of w x h, from the measured speed of `lite`. */
+export const aiSeconds = (w, h, model, { tiles, msPerMP }) => {
+  const { pad, cost } = MODELS[model], tw = fitTile(w, tiles[model], pad), th = fitTile(h, tiles[model], pad);
+  const count = tileAxis(w, tw, pad).length * tileAxis(h, th, pad).length;
+  // Real tiles run faster than the start-up test, which also copies both outputs.
+  return (count * tw * th * 1e-6 * msPerMP * cost * 0.65) / 1000;
+};
 
 /** Working size for the Game Look model: whole multiples of 16, never enlarged. */
 export function gameSize(w, h, short) {
@@ -43,8 +63,11 @@ export function tileAxis(len, tile, pad) {
   return out;
 }
 
-export function tileCount(w, h, tile, pad) {
-  return tileAxis(w, tile, pad).length * tileAxis(h, tile, pad).length;
+/** Smallest tile side, up to `max`, that covers `len` in as few tiles as possible. */
+export function fitTile(len, max, pad) {
+  const count = len <= max ? 1 : Math.ceil((len - 2 * pad) / (max - 2 * pad));
+  const side = count === 1 ? len : Math.ceil((len - 2 * pad) / count) + 2 * pad;
+  return Math.min(max, Math.max(32, Math.ceil(side / 8) * 8));
 }
 
 /** Output size for a video: short side goes to `target`, never above 4K. */

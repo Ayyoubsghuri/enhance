@@ -12,9 +12,18 @@ made with [LCM Dreamshaper v7](https://huggingface.co/SimianLuo/LCM_Dreamshaper_
 starting from COCO val2017 photos (each under its own Flickr licence). VGG16 weights were used only as a training loss.
 None of those models or photos are included.
 
+## NERVE
+
+`public/models/nerve-*.onnx` is the 2x OTF GAN model of [NERVE](https://huggingface.co/Phips/NERVE) by Philip Hofmann,
+Apache License 2.0 (full text in `licenses/NERVE-LICENSE.txt`). Changes: converted to float16 weights, the bicubic
+enlargement is written as a convolution, and a second, box-reduced output was added.
+
+`public/models/lite-*.onnx` is a smaller network trained for this app to reproduce NERVE's output on
+COCO photos (each under its own Flickr licence). VGG16 weights were used only as a training loss.
+
 ## Real-ESRGAN
 
-`public/models/general-*.onnx` and `denoise-*.onnx` are converted from the official Real-ESRGAN weights.
+`public/models/denoise-*.onnx` are converted from the official Real-ESRGAN weights.
 
 ```
 BSD 3-Clause License

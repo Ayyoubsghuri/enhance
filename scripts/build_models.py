@@ -1,4 +1,4 @@
-"""Builds the two bundled ONNX models from the official Real-ESRGAN weights.
+"""Builds the bundled noise-removal model from the official Real-ESRGAN weights.
 
     pip install torch onnx numpy
     python scripts/build_models.py <dir with the .pth files> public/models
@@ -58,7 +58,7 @@ def build(sd, half):
 
 
 src, dst = Path(sys.argv[1]), Path(sys.argv[2])
-for pth, name in (("realesr-general-x4v3", "general"), ("realesr-general-wdn-x4v3", "denoise")):
+for pth, name in (("realesr-general-wdn-x4v3", "denoise"),):
     sd = torch.load(src / f"{pth}.pth", map_location="cpu", weights_only=True)["params"]
     for half in (True, False):
         onnx.save(build(sd, half), dst / f"{name}-{'fp16' if half else 'fp32'}.onnx")
