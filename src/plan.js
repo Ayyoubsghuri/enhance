@@ -70,10 +70,10 @@ export function fitTile(len, max, pad) {
   return Math.min(max, Math.max(32, Math.ceil(side / 8) * 8));
 }
 
-/** Output size for a video: short side goes to `target`, never above 4K. */
-export function videoScale(w, h, target) {
+/** Output size for a video: short side goes to `target`, long side never above `max`. */
+export function videoScale(w, h, target, max = 3840) {
   const s = target === 'same' ? 1 : target / Math.min(w, h);
-  return Math.min(s, 3840 / Math.max(w, h));
+  return Math.min(s, max / Math.max(w, h));
 }
 
 export function formatTime(sec) {

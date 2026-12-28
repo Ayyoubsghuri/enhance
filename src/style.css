@@ -113,6 +113,7 @@ input[type=range]::-moz-range-thumb{width:26px;height:26px;border:0;border-radiu
 .group{padding:18px 16px;display:grid;gap:10px}.group h2{margin-bottom:4px}#prefs{gap:16px}
 .item{display:flex;align-items:center;gap:12px;min-height:54px;padding:6px 14px 6px 7px;border-radius:18px;background:rgba(255,255,255,.07);text-align:left;width:100%;font-size:.95rem}
 .item>i{width:42px;height:42px;border-radius:13px}.item span{flex:1}.item small{color:var(--soft);font-size:.875rem;text-align:right}.item>svg{width:18px;opacity:.7}
+.item .switch{flex:1;padding-left:9px}
 
 .sheet{border:1px solid var(--line);border-radius:30px;background:#272b2a;color:#fff;padding:24px 20px;width:min(460px,calc(100vw - 24px));margin:auto auto calc(env(safe-area-inset-bottom) + 12px);max-height:calc(100dvh - 60px);overflow:auto}
 .sheet[open]{display:grid;gap:14px}.sheet::backdrop{background:rgba(10,12,12,.62)}

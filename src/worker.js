@@ -9,11 +9,17 @@ import { MODELS, gameShort, gameSize, fitTile, planSize, tileAxis } from './plan
 import { FastEnhancer } from './fastgl.js';
 import { GameLook } from './gamegl.js';
 
-let modelBase, mobile, single, testTile, engine;
+let modelBase, mobile, single, gentle, testTile, engine;
 let cancelled = false;
 let conversion = null;
 
 class Cancelled extends Error {}
+/** The engine itself broke: start it afresh next time. */
+function broken(e) {
+  console.warn('[engine] stopped:', e);
+  engine = null;
+  return Object.assign(new Error('The AI stopped, most likely for lack of memory. Please try again: it will now use less.'), { memory: true });
+}
 const absolute = (u) => new URL(u, self.location.href).href;
 
 /* ---------- AI engine ---------- */
@@ -55,20 +61,22 @@ async function selfTest(session, tile) {
 async function startEngine() {
   ort.env.logLevel = 'error';
   ort.env.wasm.wasmPaths = { wasm: absolute(ortWasm), mjs: absolute(ortMjs) };
-  ort.env.wasm.numThreads = self.crossOriginIsolated && !single ? Math.min(mobile ? 3 : 8, Math.max(1, (navigator.hardwareConcurrency || 2) - 1)) : 1;
+  ort.env.wasm.numThreads = self.crossOriginIsolated && !single && !gentle ? Math.min(mobile ? 3 : 8, Math.max(1, (navigator.hardwareConcurrency || 2) - 1)) : 1;
   ort.env.wasm.initTimeout = 60000;
   const order = ['cpu'];
   try {
     const adapter = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' });
     // A software-emulated GPU is far slower than the CPU engine.
     const emulated = adapter?.info?.isFallbackAdapter || /swiftshader/i.test(adapter?.info?.architecture ?? '');
-    if (adapter && (!emulated || testTile)) order.unshift(...(adapter.features.has('shader-f16') ? ['gpu16', 'gpu32'] : ['gpu32']));
+    if (adapter && gentle < 2 && (!emulated || testTile)) order.unshift(...(adapter.features.has('shader-f16') ? ['gpu16', 'gpu32'] : ['gpu32']));
   } catch { /* no usable GPU */ }
   let last;
   for (const backend of order) {
     // Large tiles waste less on overlap; slow networks get smaller ones so Cancel stays quick.
     const tiles = testTile ? { lite: testTile, nerve: testTile, denoise: testTile }
-      : backend === 'cpu' ? { lite: 768, nerve: 192, denoise: 192 } : { lite: 768, nerve: 384, denoise: 256 };
+      : gentle ? { lite: 256, nerve: 128, denoise: 128 }
+        : backend === 'cpu' ? { lite: mobile ? 512 : 768, nerve: 192, denoise: 192 }
+          : mobile ? { lite: 512, nerve: 256, denoise: 192 } : { lite: 768, nerve: 384, denoise: 256 };
     const probe = Math.min(384, tiles.lite);
     let session;
     try {
@@ -90,6 +98,10 @@ function getEngine() {
 }
 
 async function getSession(eng, model) {
+  if (mobile) for (const other of Object.keys(eng.sessions)) if (other !== model) { // one at a time on phones
+    await eng.sessions[other].release().catch(() => {});
+    delete eng.sessions[other];
+  }
   return (eng.sessions[model] ??= await openSession(eng.backend, model));
 }
 
@@ -97,31 +109,36 @@ async function getSession(eng, model) {
 const { port1, port2 } = new MessageChannel();
 const breathe = () => new Promise((res) => { port1.onmessage = res; port2.postMessage(0); });
 
-/** Runs the network over `src` (RGBA pixels) tile by tile. Every finished piece
+/** Runs the network over `source` (canvas or bitmap, read as w x h) tile by tile, so
+ *  the pixels of the whole picture are never copied at once. Every finished piece
  *  is handed to `emit(ImageData, x, y)` in network-output coordinates. */
-async function runTiles(src, div, model, emit, onTile) {
+async function runTiles(source, w, h, div, model, emit, onTile) {
   const eng = await getEngine();
   const session = await getSession(eng, model);
   const { up, pad } = MODELS[model], max = eng.tiles[model];
-  const { width: w, height: h, data } = src;
   const tw = fitTile(w, max, pad), th = fitTile(h, max, pad), n = tw * th;
   const xs = tileAxis(w, tw, pad), ys = tileAxis(h, th, pad);
   // The 2x networks can return the box-reduced picture themselves: 4x less to copy.
   const reduced = up === 2 && div === 2, name = reduced ? 'same' : 'output';
   const mul = up / div, box = reduced ? 1 : div, W = tw * mul * box, plane = W * th * mul * box, norm = 255 / (box * box);
 
+  const reader = context(new OffscreenCanvas(tw, th), true), fx = source.width / w, fy = source.height / h;
+  const input = new Float32Array(n * 3);
   const infer = async ({ tx, ty }) => {
-    const input = new Float32Array(n * 3);
+    const rw = Math.min(tw, w - tx.start), rh = Math.min(th, h - ty.start);
+    reader.clearRect(0, 0, tw, th);
+    reader.drawImage(source, tx.start * fx, ty.start * fy, rw * fx, rh * fy, 0, 0, rw, rh);
+    const { data } = reader.getImageData(0, 0, tw, th);
     for (let y = 0, i = 0; y < th; y++) {
-      const row = Math.min(h - 1, ty.start + y) * w;
+      const row = Math.min(rh - 1, y) * tw;
       for (let x = 0; x < tw; x++, i++) {
-        const p = (row + Math.min(w - 1, tx.start + x)) * 4;
+        const p = (row + Math.min(rw - 1, x)) * 4;
         input[i] = data[p] / 255;
         input[n + i] = data[p + 1] / 255;
         input[2 * n + i] = data[p + 2] / 255;
       }
     }
-    return (await session.run({ input: new ort.Tensor('float32', input, [1, 3, th, tw]) }, [name]))[name];
+    try { return (await session.run({ input: new ort.Tensor('float32', input, [1, 3, th, tw]) }, [name]))[name]; } catch (e) { throw broken(e); }
   };
   const finish = ({ tx, ty }, output) => {
     const o = output.data, pw = (tx.to - tx.from) * mul, ph = (ty.to - ty.from) * mul;
@@ -197,12 +214,6 @@ const context = (canvas, read) => {
   return c;
 };
 
-function pixels(source, w, h) {
-  const c = context(new OffscreenCanvas(w, h), true);
-  c.drawImage(source, 0, 0, w, h);
-  return c.getImageData(0, 0, w, h);
-}
-
 /* ---------- jobs ---------- */
 
 const jobs = {
@@ -214,10 +225,9 @@ const jobs = {
   /** AI pass over one photo. Strength and colour are applied later by the page. */
   async photo({ bitmap, scale, quality, maxPixels, model }, progress) {
     const p = planSize(bitmap.width, bitmap.height, scale, { up: MODELS[model].up, quality, maxPixels });
-    const src = pixels(bitmap, p.inW, p.inH);
-    bitmap.close();
     const canvas = new OffscreenCanvas(p.netW, p.netH), c = context(canvas);
-    await runTiles(src, p.div, model, (piece, x, y) => c.putImageData(piece, x, y), progress);
+    await runTiles(bitmap, p.inW, p.inH, p.div, model, (piece, x, y) => c.putImageData(piece, x, y), progress);
+    bitmap.close();
     return { bitmap: canvas.transferToImageBitmap(), w: p.outW, h: p.outH };
   },
 
@@ -327,10 +337,16 @@ async function openSink(ext) {
     await dropRenders(dir);
     const name = `render-${Date.now()}.${ext}`;
     const handle = await dir.getFileHandle(name, { create: true });
-    const writable = await handle.createWritable();
+    // Safari before 26 has no createWritable, only this older way to write a file.
+    const sync = handle.createWritable ? null : await handle.createSyncAccessHandle();
+    const writable = sync ? new WritableStream({
+      write({ data, position }) { sync.write(data, { at: position }); },
+      close() { sync.flush(); sync.close(); },
+      abort() { sync.close(); },
+    }) : await handle.createWritable();
     return {
       stream: true,
-      target: new StreamTarget(writable, { chunked: true }),
+      target: new StreamTarget(writable, { chunked: true, chunkSize: mobile ? 2 ** 22 : 2 ** 24 }),
       finish: async () => new Blob([await handle.getFile()], { type }),
       abort: async () => { await writable.abort().catch(() => {}); await dir.removeEntry(name).catch(() => {}); },
     };
@@ -341,6 +357,9 @@ async function openSink(ext) {
 }
 
 function frameEnhancer({ mode, look, scale, strength, color, model, quality }, w, h) {
+  if (scale < 1) { // never hold a frame larger than the result
+    w = Math.round(w * scale); h = Math.round(h * scale); scale = 1;
+  }
   if (mode === 'game' && look === 'ai') return gameEnhancer({ scale, strength, color, quality }, w, h);
   const p = planSize(w, h, scale, { up: MODELS[model].up, quality, even: true });
   const { outW, outH, netW, netH } = p;
@@ -352,7 +371,7 @@ function frameEnhancer({ mode, look, scale, strength, color, model, quality }, w
     sample.draw(sc, 0, 0, w, h); // applies rotation
     if (mode !== 'ai') return gl.render(srcCanvas, w, h, { strength, color });
     ac.globalAlpha = 1;
-    await runTiles(pixels(srcCanvas, p.inW, p.inH), p.div, model, (piece, x, y) => ac.putImageData(piece, x, y));
+    await runTiles(srcCanvas, p.inW, p.inH, p.div, model, (piece, x, y) => ac.putImageData(piece, x, y));
     if (strength < 1) {
       ac.globalAlpha = 1 - strength;
       ac.drawImage(srcCanvas, 0, 0, netW, netH);
@@ -388,7 +407,7 @@ function gameEnhancer({ scale, strength, color, quality }, w, h) {
 }
 
 self.onmessage = async ({ data: { id, type, args } }) => {
-  if (type === 'init') { ({ modelBase, mobile, single, testTile } = args); return; }
+  if (type === 'init') { ({ modelBase, mobile, single, gentle, testTile } = args); return; }
   if (type === 'cancel') { cancelled = true; conversion?.cancel().catch(() => {}); return; }
   if (type !== 'forget') cancelled = false;
   try {
@@ -396,6 +415,6 @@ self.onmessage = async ({ data: { id, type, args } }) => {
     const transfer = Object.values(value).filter((v) => v instanceof ImageBitmap);
     self.postMessage({ id, value }, transfer);
   } catch (e) {
-    self.postMessage({ id, error: e instanceof Cancelled ? 'cancelled' : e?.message || String(e) });
+    self.postMessage({ id, error: e instanceof Cancelled ? 'cancelled' : e?.message || String(e), memory: e?.memory || e instanceof RangeError });
   }
 };

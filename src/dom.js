@@ -111,10 +111,10 @@ export function compare(el, { zoomable = true, start = 50 } = {}) {
   };
 }
 
-export function toCanvas(source, w, h) {
+export function toCanvas(source, w, h, read = false) {
   const c = document.createElement('canvas');
   c.width = w; c.height = h;
-  const x = c.getContext('2d');
+  const x = c.getContext('2d', { willReadFrequently: read });
   if (!x) throw new Error('This device ran out of memory. Try a smaller size.');
   x.imageSmoothingQuality = 'high';
   if (source) x.drawImage(source, 0, 0, w, h);

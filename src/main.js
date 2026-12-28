@@ -2,7 +2,8 @@ import '@fontsource-variable/dm-sans';
 import './style.css';
 import { $, $$, compare, esc, exportFiles, icon, segmented, sheet, slider, toast, toggle } from './dom.js';
 import { clearItems, getFile, getItem, listItems, removeItem } from './db.js';
-import { engineInfo, isMobile, run } from './engine.js';
+import { engineInfo, isMobile, rest, run } from './engine.js';
+import { checkCrash, crashed, gentle, setGentle } from './guard.js';
 import { engineFiles, install, isInstalled, keepsLibrary, makeOffline, startServiceWorker } from './offline.js';
 import { formatBytes } from './plan.js';
 import { photoScreen } from './photo.js';
@@ -107,6 +108,7 @@ const screens = {
         ${segmented('format', 'Save photos as', [['jpg', 'JPEG'], ['png', 'PNG, larger']], settings.format)}</form>
       <section class="card group"><h2>This device</h2>
         <div class="item"><i>${icon('spark')}</i><span>AI runs on</span><small id="gpu">Checking…</small></div>
+        <div class="item">${toggle('gentle', 'Low-memory mode (smaller, slower)', gentle > 0)}</div>
         ${keepsLibrary ? `<div class="item"><i>${icon('library')}</i><span>Library</span><small id="used"></small></div>
         <button class="item" type="button" id="clear"><i>${icon('trash')}</i><span>Delete everything in the library</span>${icon('next')}</button>` : `<div class="item"><i>${icon('lock')}</i><span>Finished files</span><small>Not kept in the browser</small></div>`}</section>
       <section class="card group"><h2>About</h2>
@@ -119,6 +121,7 @@ const screens = {
       if (name === 'color') settings.color = checked;
       if (name === 'format') settings.format = value;
     };
+    $('[name=gentle]', root).onchange = (e) => { setGentle(e.target.checked ? 1 : 0); rest(true); };
     $('#privacy', root).onclick = () => sheet(`<h2>Privacy</h2><p>Your photos and videos are opened and enhanced on your device. They are never sent anywhere, and there are no accounts, ads or tracking.</p><p>${keepsLibrary ? 'Finished files are kept in your library on this device. Deleting the app also deletes your library, so save anything you want to keep to Photos.' : 'In the browser, finished files are not kept: save each one before you leave its page. The installed app has a library on your device.'}</p><button class="btn" data-close>Close</button>`);
     $('#credits', root).onclick = () => sheet(`<h2>Credits</h2><p>AI models: <b>NERVE</b> by Philip Hofmann, Apache 2.0, a smaller network trained for this app to copy it, and <b>Real-ESRGAN</b> (noise removal) by Xintao Wang and others, BSD 3-Clause.</p><p>Inspired by <b>NextGenUp</b> by Ripon Chandra Malo, MIT.</p><p>Built with ONNX Runtime Web (MIT), Mediabunny (MPL 2.0) and DM Sans (OFL).</p><p>Sample photos: Chelsea the cat and Coffee from scikit-image, and the SciPy raccoon, all public domain or CC0.</p><button class="btn" data-close>Close</button>`);
     if (keepsLibrary) $('#clear', root).onclick = () => {
@@ -213,8 +216,10 @@ async function render() {
   if (mine === turn) leave = cleanup ?? null; else cleanup?.();
 }
 addEventListener('hashchange', render);
+await checkCrash();
 startServiceWorker(() => !opened);
 render();
+if (crashed) toast('Enhance was closed while working, probably for lack of memory. It now uses less. You can change this in Settings.', 9000);
 // Clear any temporary video left by a closed tab; an hour spares one still in use.
 if (!keepsLibrary && navigator.storage?.getDirectory) setTimeout(() => { if (!opened) run('forget', { before: Date.now() - 3600e3 }).catch(() => {}); }, 3000);
 // Quietly finish the offline download, except where the person is saving data.

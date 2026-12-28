@@ -1,5 +1,5 @@
 import { $, canvasBlob, compare, esc, exportFiles, fitWithin, progressPanel, readPanel, segmented, slider, toCanvas, toast, toggle } from './dom.js';
-import { MAX_PIXELS, cancel, engineInfo, isMobile, run, stayAwake } from './engine.js';
+import { maxPixels, cancel, engineInfo, isMobile, rest, run, stayAwake } from './engine.js';
 import { aiSeconds, formatTime, MODELS, photoModel, planSize } from './plan.js';
 import { applyTone, measureTone } from './tone.js';
 import { saveItem } from './db.js';
@@ -9,20 +9,25 @@ import { settings } from './settings.js';
 const VIEW = 2048;
 
 export async function decodePhoto(file) {
-  let source;
+  let source, link;
   try {
+    // Phones go through <img>: it can shrink a 48-megapixel photo while opening it.
+    if (isMobile) throw 0;
     source = await createImageBitmap(file, { imageOrientation: 'from-image' });
   } catch {
-    // Safari opens HEIC through <img> only.
-    const img = new Image();
-    img.src = URL.createObjectURL(file);
-    try { await img.decode(); } catch { throw new Error(`"${file.name}" could not be opened as a photo.`); } finally { URL.revokeObjectURL(img.src); }
-    source = img;
+    // Safari also opens HEIC through <img> only.
+    source = new Image();
+    link = source.src = URL.createObjectURL(file);
+    try { await new Promise((res, rej) => { source.onload = res; source.onerror = rej; }); } catch {
+      URL.revokeObjectURL(link);
+      throw new Error(`"${file.name}" could not be opened as a photo.`);
+    }
   }
   const w = source.naturalWidth ?? source.width, h = source.naturalHeight ?? source.height;
-  const s = Math.min(1, Math.sqrt(MAX_PIXELS / (w * h)));
+  const s = Math.min(1, Math.sqrt(maxPixels() / (w * h)));
   const canvas = toCanvas(source, Math.floor(w * s) || 1, Math.floor(h * s) || 1);
   source.close?.();
+  if (link) { source.src = ''; URL.revokeObjectURL(link); }
   return { canvas, w, h };
 }
 
@@ -36,7 +41,7 @@ function hasAlpha(file, canvas) {
 
 /** Lays the original back over the AI result, then colour, then transparency. */
 function compose(src, ai, w, h, { strength, color, tone, alpha }) {
-  const out = toCanvas(ai, w, h), c = out.getContext('2d');
+  const out = toCanvas(ai, w, h, color), c = out.getContext('2d');
   if (strength < 1) {
     c.globalAlpha = 1 - strength;
     c.drawImage(src, 0, 0, w, h);
@@ -77,7 +82,7 @@ async function remember(id, file, canvas) {
 
 const aiPass = async (canvas, o, onProgress) => {
   const bitmap = await createImageBitmap(canvas);
-  const r = await run('photo', { bitmap, scale: o.scale, quality: o.level, model: o.model, maxPixels: MAX_PIXELS }, { onProgress, transfer: [bitmap] });
+  const r = await run('photo', { bitmap, scale: o.scale, quality: o.level, model: o.model, maxPixels: maxPixels() }, { onProgress, transfer: [bitmap] });
   return Object.assign(r.bitmap, { outW: r.w, outH: r.h });
 };
 
@@ -124,7 +129,7 @@ export async function photoScreen(root, { files, preset }, go) {
   };
   let info = null;
   const describe = () => {
-    const o = opts(), p = planSize(src.width, src.height, o.scale, { up: MODELS[o.model].up, quality: o.level, maxPixels: MAX_PIXELS });
+    const o = opts(), p = planSize(src.width, src.height, o.scale, { up: MODELS[o.model].up, quality: o.level, maxPixels: maxPixels() });
     const capped = p.outW < photo.w * o.scale * 0.97;
     let t = `${photo.w} × ${photo.h} to <b>${p.outW} × ${p.outH}</b>`;
     if (capped) t += `. That is the largest picture this ${isMobile ? 'phone' : 'browser'} can save.`;
@@ -235,6 +240,7 @@ export async function photoScreen(root, { files, preset }, go) {
     clearTimeout(timer);
     if (busy) cancel();
     ai?.close();
-    src.width = 0;
+    src.width = before.width = 0;
+    setTimeout(rest, 500);
   };
 }

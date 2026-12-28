@@ -1,6 +1,7 @@
 // Installing, going offline and updating.
 import { sheet, toast, icon } from './dom.js';
 import { isIOS } from './engine.js';
+import { working } from './guard.js';
 
 export const isInstalled = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 
@@ -34,7 +35,12 @@ const askWorker = (sw, msg) => new Promise((res) => {
 export async function engineFiles() {
   if (!('serviceWorker' in navigator) || import.meta.env.DEV) return null;
   const reg = await navigator.serviceWorker.ready;
-  return askWorker(reg.active, 'engine-list');
+  const files = await askWorker(reg.active, 'engine-list');
+  // A device needs either the 16-bit or the 32-bit models, not both.
+  let fast = false;
+  try { fast = !!(await navigator.gpu?.requestAdapter())?.features.has('shader-f16'); } catch { /* no GPU */ }
+  try { if (localStorage.models) fast = localStorage.models === 'fp16'; } catch { /* private mode */ }
+  return files.filter((f) => !f.url.endsWith(`-${fast ? 'fp32' : 'fp16'}.onnx`));
 }
 
 let downloading;
@@ -50,6 +56,7 @@ export function makeOffline(onProgress) {
     const tell = () => { for (const l of downloading.listeners) l(Math.min(1, got / total)); };
     tell();
     for (const f of files.filter((x) => !x.cached)) {
+      while (working()) await new Promise((res) => { setTimeout(res, 1000); });
       const res = await fetch(f.url);
       if (!res.ok) throw new Error('Download failed');
       const reader = res.body.getReader();

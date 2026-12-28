@@ -1,5 +1,5 @@
 import { $, compare, canvasBlob, exportFiles, fitWithin, progressPanel, readPanel, segmented, slider, toCanvas, toast, toggle } from './dom.js';
-import { cancel, engineInfo, isMobile, run, stayAwake } from './engine.js';
+import { cancel, engineInfo, isMobile, maxVideoSide, rest, run, stayAwake } from './engine.js';
 import { aiSeconds, formatBytes, formatTime, gameShort, gameSize, MODELS, planSize, videoQuality, videoScale } from './plan.js';
 import { getFile, saveItem } from './db.js';
 import { keepsLibrary } from './offline.js';
@@ -21,9 +21,10 @@ export async function videoScreen(root, { files: [file], preset }, go) {
     if (busy) cancel();
     URL.revokeObjectURL(url);
     if (resultUrl) URL.revokeObjectURL(resultUrl);
+    if (keepsLibrary || !resultUrl) setTimeout(rest, 500);
     // The minute lets a download that just started finish reading the file.
     const before = Date.now();
-    if (!keepsLibrary && resultUrl) setTimeout(() => run('forget', { before }).catch(() => {}), 60000);
+    if (!keepsLibrary && resultUrl) setTimeout(() => run('forget', { before }).catch(() => {}).then(rest), 60000);
   };
   if (!('VideoEncoder' in window)) {
     panel.innerHTML = '<p class="note">This browser cannot edit video. On iPhone, update to iOS 17 or later. On a computer, use a current Chrome, Edge or Safari.</p>';
@@ -38,7 +39,7 @@ export async function videoScreen(root, { files: [file], preset }, go) {
   if (!root.contains(stage)) { done(); return done; }
   const short = Math.min(meta.w, meta.h);
   for (const el of [stage, cmp]) { el.style.aspectRatio = `${meta.w}/${meta.h}`; el.style.setProperty('--ratio', meta.w / meta.h); }
-  const sizes = [['same', 'Same'], ...[[1080, '1080p'], [1440, '2K'], [2160, '4K']].filter(([v]) => v > short * 1.1 && videoScale(meta.w, meta.h, v) > 1.05)];
+  const sizes = [['same', 'Same'], ...[[1080, '1080p'], [1440, '2K'], [2160, '4K']].filter(([v]) => v > short * 1.1 && videoScale(meta.w, meta.h, v, maxVideoSide()) > 1.05)];
   panel.innerHTML = `
     ${segmented('mode', 'Method', [['fast', 'Fast'], ['ai', 'AI detail'], ['game', 'Game look']], preset === 'game' ? 'game' : 'fast')}
     ${segmented('look', 'Style', [['classic', 'Classic'], ['ai', 'AI model']], 'classic')}
@@ -56,7 +57,7 @@ export async function videoScreen(root, { files: [file], preset }, go) {
     const f = readPanel(panel), target = f.get('target');
     return {
       file, mode: f.get('mode'), look: f.get('look'), model: f.get('model'), strength: f.get('strength') / 100, color: f.has('color'),
-      scale: videoScale(meta.w, meta.h, target === 'same' ? 'same' : +target), quality: f.get('model') === 'denoise' ? 'fast' : videoQuality(meta.w, meta.h, info?.backend),
+      scale: videoScale(meta.w, meta.h, target === 'same' ? 'same' : +target, maxVideoSide()), quality: f.get('model') === 'denoise' ? 'fast' : videoQuality(meta.w, meta.h, info?.backend),
       start: +(f.get('start') ?? 0), end: +(f.get('end') ?? meta.duration),
     };
   };
@@ -79,6 +80,7 @@ export async function videoScreen(root, { files: [file], preset }, go) {
       const sec = (aiSeconds(p.inW, p.inH, o.model, info) * 1.15 + 0.02) * len * meta.fps;
       t += `<br>Rebuilds every frame with AI: <b>about ${formatTime(sec)}</b>.${sec > 600 ? ' Pick a shorter part, a smaller size, or Fast.' : ''}`;
     }
+    if (o.scale < 0.99) t += `<br>Made a little smaller so this ${isMobile ? 'phone' : 'computer'} does not run out of memory.`;
     if (isMobile) t += '<br>Keep the app open and the screen on until it finishes.';
     $('#note', panel).innerHTML = t;
   };
