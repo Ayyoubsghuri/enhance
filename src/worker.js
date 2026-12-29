@@ -1,6 +1,7 @@
-import * as ort from 'onnxruntime-web/webgpu';
-import ortWasm from 'onnxruntime-web/ort-wasm-simd-threaded.asyncify.wasm?url';
-import ortMjs from 'onnxruntime-web/ort-wasm-simd-threaded.asyncify.mjs?url';
+import gpuWasm from 'onnxruntime-web/ort-wasm-simd-threaded.asyncify.wasm?url';
+import gpuMjs from 'onnxruntime-web/ort-wasm-simd-threaded.asyncify.mjs?url';
+import cpuWasm from 'onnxruntime-web/ort-wasm-simd-threaded.wasm?url';
+import cpuMjs from 'onnxruntime-web/ort-wasm-simd-threaded.mjs?url';
 import {
   ALL_FORMATS, BlobSource, BufferTarget, Conversion, Input, Mp4OutputFormat, Output,
   QUALITY_HIGH, StreamTarget, VideoSampleSink, WebMOutputFormat, canEncodeAudio, getFirstEncodableVideoCodec,
@@ -58,11 +59,17 @@ async function selfTest(session, tile) {
   return performance.now() - t;
 }
 
-async function startEngine() {
+let ort;
+/** Without a usable GPU the plain engine is enough: half the size, and faster. */
+async function loadRuntime(gpu) {
+  ort = gpu ? await import('onnxruntime-web/webgpu') : await import('onnxruntime-web/wasm');
   ort.env.logLevel = 'error';
-  ort.env.wasm.wasmPaths = { wasm: absolute(ortWasm), mjs: absolute(ortMjs) };
+  ort.env.wasm.wasmPaths = gpu ? { wasm: absolute(gpuWasm), mjs: absolute(gpuMjs) } : { wasm: absolute(cpuWasm), mjs: absolute(cpuMjs) };
   ort.env.wasm.numThreads = self.crossOriginIsolated && !single && !gentle ? Math.min(mobile ? 3 : 8, Math.max(1, (navigator.hardwareConcurrency || 2) - 1)) : 1;
   ort.env.wasm.initTimeout = 60000;
+}
+
+async function startEngine() {
   const order = ['cpu'];
   try {
     const adapter = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' });
@@ -70,6 +77,7 @@ async function startEngine() {
     const emulated = adapter?.info?.isFallbackAdapter || /swiftshader/i.test(adapter?.info?.architecture ?? '');
     if (adapter && gentle < 2 && (!emulated || testTile)) order.unshift(...(adapter.features.has('shader-f16') ? ['gpu16', 'gpu32'] : ['gpu32']));
   } catch { /* no usable GPU */ }
+  await loadRuntime(order.length > 1);
   let last;
   for (const backend of order) {
     // Large tiles waste less on overlap; slow networks get smaller ones so Cancel stays quick.
@@ -82,7 +90,7 @@ async function startEngine() {
     try {
       session = await openSession(backend, 'lite');
       const ms = await selfTest(session, probe);
-      return { backend, tiles, msPerMP: ms / (probe ** 2 * 1e-6), sessions: { lite: session } };
+      return { backend, runtime: order.length > 1 ? 'gpu' : 'cpu', tiles, msPerMP: ms / (probe ** 2 * 1e-6), sessions: { lite: session } };
     } catch (e) {
       console.warn(`[engine] ${backend} unavailable:`, e);
       last = e;
@@ -218,8 +226,8 @@ const context = (canvas, read) => {
 
 const jobs = {
   async engine() {
-    const { backend, tiles, msPerMP } = await getEngine();
-    return { backend, tiles, msPerMP };
+    const { backend, runtime, tiles, msPerMP } = await getEngine();
+    return { backend, runtime, tiles, msPerMP };
   },
 
   /** AI pass over one photo. Strength and colour are applied later by the page. */

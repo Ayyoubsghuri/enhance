@@ -1,5 +1,6 @@
 import { $, canvasBlob, compare, esc, exportFiles, fitWithin, progressPanel, readPanel, segmented, slider, toCanvas, toast, toggle } from './dom.js';
 import { maxPixels, cancel, engineInfo, isMobile, rest, run, stayAwake } from './engine.js';
+import { guarded } from './guard.js';
 import { aiSeconds, formatTime, MODELS, photoModel, planSize } from './plan.js';
 import { applyTone, measureTone } from './tone.js';
 import { saveItem } from './db.js';
@@ -8,7 +9,9 @@ import { settings } from './settings.js';
 
 const VIEW = 2048;
 
-export async function decodePhoto(file) {
+export const decodePhoto = (file) => guarded(() => openPhoto(file));
+
+async function openPhoto(file) {
   let source, link;
   try {
     // Phones go through <img>: it can shrink a 48-megapixel photo while opening it.
@@ -80,11 +83,24 @@ async function remember(id, file, canvas) {
   await saveItem({ id, kind: 'photo', name: file.name, w: canvas.width, h: canvas.height, size: file.size, thumb, at: Date.now() }, file);
 }
 
+/** On phones this empties `canvas`: the original is opened again if it is needed later. */
 const aiPass = async (canvas, o, onProgress) => {
   const bitmap = await createImageBitmap(canvas);
+  if (isMobile) canvas.width = canvas.height = 0;
   const r = await run('photo', { bitmap, scale: o.scale, quality: o.level, model: o.model, maxPixels: maxPixels() }, { onProgress, transfer: [bitmap] });
+  if (isMobile) { // building the finished photo needs the memory more than the engine does
+    rest();
+    await new Promise((res) => { setTimeout(res, 100); });
+  }
   return Object.assign(r.bitmap, { outW: r.w, outH: r.h });
 };
+
+/** Builds and encodes the finished photo; `original` is only asked for when it shows through. */
+const finish = (original, ai, o, file) => guarded(async () => {
+  const src = o.strength < 1 || o.alpha ? await original() : null;
+  const full = compose(src, ai, ai.outW, ai.outH, o);
+  return { full, file: await encode(full, file, o.alpha) };
+});
 
 export async function photoScreen(root, { files, preset }, go) {
   let alive = true, busy = false, ai = null, ready = null, timer, stamp = 0;
@@ -104,6 +120,16 @@ export async function photoScreen(root, { files, preset }, go) {
   }
   if (!root.contains(stage)) return () => {};
   const src = photo.canvas, alpha = hasAlpha(files[0], src), tone = toneOf(src);
+  const original = async () => {
+    if (!src.width) {
+      const { canvas } = await decodePhoto(files[0]);
+      size = { w: src.width = canvas.width, h: src.height = canvas.height };
+      src.getContext('2d').drawImage(canvas, 0, 0);
+      canvas.width = 0;
+    }
+    return src;
+  };
+  let size = { w: src.width, h: src.height };
   const [vw, vh] = fitWithin(src.width, src.height, VIEW);
   const small = src.width * src.height < 2.5e6;
   panel.innerHTML = `
@@ -129,7 +155,7 @@ export async function photoScreen(root, { files, preset }, go) {
   };
   let info = null;
   const describe = () => {
-    const o = opts(), p = planSize(src.width, src.height, o.scale, { up: MODELS[o.model].up, quality: o.level, maxPixels: maxPixels() });
+    const o = opts(), p = planSize(size.w, size.h, o.scale, { up: MODELS[o.model].up, quality: o.level, maxPixels: maxPixels() });
     const capped = p.outW < photo.w * o.scale * 0.97;
     let t = `${photo.w} × ${photo.h} to <b>${p.outW} × ${p.outH}</b>`;
     if (capped) t += `. That is the largest picture this ${isMobile ? 'phone' : 'browser'} can save.`;
@@ -155,9 +181,9 @@ export async function photoScreen(root, { files, preset }, go) {
     clearTimeout(timer);
     timer = setTimeout(async () => {
       try {
-        const full = compose(src, ai, ai.outW, ai.outH, opts());
-        const file = await encode(full, files[0], alpha);
-        if (mine !== stamp || !alive) return;
+        const { full, file } = await finish(original, ai, opts(), files[0]);
+        if (isMobile) src.width = src.height = 0;
+        if (mine !== stamp || !alive) { full.width = 0; return; }
         ready = file;
         act.innerHTML = `<button class="btn" type="button" id="save">${isMobile ? 'Save to Photos' : 'Download'}</button>`;
         $('#save', act).onclick = () => exportFiles([ready], isMobile);
@@ -166,14 +192,15 @@ export async function photoScreen(root, { files, preset }, go) {
       } catch (e) { toast(e.message); if (alive) showStart(); }
     }, delay);
   };
-  const refresh = () => view.set(null, compose(src, ai, vw, vh, opts()));
+  const refresh = () => view.set(null, compose(before, ai, vw, vh, opts()));
 
   async function start() {
     lock(true);
     const update = progressPanel(act, 'Enhancing', cancel);
     try {
-      const result = await stayAwake(() => aiPass(src, opts(), (v) => update(v, formatTime)));
-      if (!alive) return;
+      if (isMobile) { ai?.close(); ai = null; }
+      const result = await stayAwake(async () => aiPass(await original(), opts(), (v) => update(v, formatTime)));
+      if (!alive) { result.close(); return; }
       ai?.close();
       ai = result;
       refresh();
@@ -198,16 +225,15 @@ export async function photoScreen(root, { files, preset }, go) {
       for (; i < files.length && !stop && alive; i++) {
         $('.progress b', act).textContent = `Photo ${i + 1} of ${files.length}`;
         try {
-          const { canvas } = i ? await decodePhoto(files[i]) : { canvas: src };
+          const open = i ? async () => (await decodePhoto(files[i])).canvas : original;
+          const canvas = await open(), a = hasAlpha(files[i], canvas), o = { ...opts(), tone: toneOf(canvas), alpha: a };
           const bmp = await aiPass(canvas, opts(), (v) => update((i + v) / files.length, formatTime));
-          const a = hasAlpha(files[i], canvas);
-          const full = compose(canvas, bmp, bmp.outW, bmp.outH, { ...opts(), tone: toneOf(canvas), alpha: a });
+          const { full, file } = await finish(async () => (canvas.width ? canvas : open()), bmp, o, files[i]);
           bmp.close();
-          const file = await encode(full, files[i], a);
           await remember(crypto.randomUUID?.() ?? `${id}-${i}`, file, full);
           finished.push(file);
           full.width = 0;
-          if (i) canvas.width = 0;
+          if (i || isMobile) canvas.width = 0;
         } catch (e) { if (!e.cancelled) { failed++; toast(`${esc(files[i].name)}: ${e.message}`, 6000); } }
       }
     });

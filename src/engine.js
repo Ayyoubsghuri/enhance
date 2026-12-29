@@ -60,7 +60,7 @@ export function rest(always = false) {
 
 /** { backend, tiles, msPerMP } — loads the AI on first call. */
 export const engineInfo = () => (info ??= run('engine').then((v) => {
-  try { localStorage.models = v.backend === 'gpu16' ? 'fp16' : 'fp32'; } catch { /* private mode */ }
+  try { localStorage.models = v.runtime === 'cpu' ? 'cpu' : v.backend === 'cpu' ? 'gpu32' : v.backend; } catch { /* private mode */ }
   return v;
 }).catch((e) => {
   if (single || !self.crossOriginIsolated || pending.size) throw e;

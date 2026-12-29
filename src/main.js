@@ -140,7 +140,8 @@ const screens = {
       if (!files) { text.textContent = 'Offline use is not available in this browser.'; return; }
       const missing = files.filter((f) => !f.cached).reduce((n, f) => n + f.size, 0);
       text.textContent = missing ? `${formatBytes(missing)} left to download before it works offline.` : 'Ready to use offline.';
-      btn.hidden = !missing;
+      btn.hidden = !missing || !bar.hidden;
+      if (missing && bar.hidden) setTimeout(() => { if (root.contains(text) && bar.hidden) status(); }, 2000); // it also downloads by itself
       btn.onclick = async () => {
         btn.hidden = true; bar.hidden = false;
         try { await makeOffline((v) => { $('i', bar).style.width = `${v * 100}%`; text.textContent = `Downloading, ${Math.floor(v * 100)}%`; }); } catch { toast('The download stopped. Check your connection and try again.'); }
