@@ -30,7 +30,9 @@ export function planSize(srcW, srcH, scale, { up = 2, quality = 'best', maxPixel
 }
 
 /** Seconds of AI work for a picture of w x h, from the measured speed of `lite`. */
-export const aiSeconds = (w, h, model, { tiles, msPerMP }) => {
+export const aiSeconds = (w, h, model, { backend, tiles, msPerMP }) => {
+  // With WebGL only `lite` runs on the graphics chip; this is a phone processor's typical speed.
+  if (backend === 'gl' && model !== 'lite') msPerMP = Math.max(msPerMP, 2500);
   const { pad, cost } = MODELS[model], tw = fitTile(w, tiles[model], pad), th = fitTile(h, tiles[model], pad);
   const count = tileAxis(w, tw, pad).length * tileAxis(h, th, pad).length;
   // Real tiles run faster than the start-up test, which also copies both outputs.
@@ -45,7 +47,7 @@ export function gameSize(w, h, short) {
 }
 
 /** Working short side: the CPU engine gets a smaller picture to stay usable. */
-export const gameShort = (backend) => (backend === 'cpu' ? 512 : 720);
+export const gameShort = (backend) => (backend === 'cpu' || backend === 'gl' ? 512 : 720);
 
 /** Splits one axis into fixed-size tiles that overlap by at least 2*pad.
  *  Each entry: where the tile starts, and which part of it is kept. */

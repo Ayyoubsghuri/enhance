@@ -20,7 +20,7 @@ const offline = () => ({
       hash.update(f + h);
       return { url: f, hash: h, size: statSync(join(root, f)).size };
     };
-    const heavy = (f) => /\.(wasm|onnx)$/.test(f) || /ort-wasm.*\.mjs$/.test(f);
+    const heavy = (f) => /\.(wasm|onnx|bin)$/.test(f) || /ort-wasm.*\.mjs$/.test(f);
     const shell = files.filter((f) => !heavy(f)).map(entry);
     const engine = files.filter(heavy).map(entry);
     const sw = readFileSync(join(root, 'sw.js'), 'utf8')

@@ -31,4 +31,4 @@ npm run preview  # serve the build, including offline support
 
 Host `dist/` on any HTTPS static host. `vercel.json` and a GitHub Pages workflow are included. Installing and offline use need HTTPS.
 
-`src/worker.js` holds the AI and video pipeline, `src/plan.js` the sizing and tiling, `public/sw.js` the offline storage. `scripts/build_models.py` and `scripts/build_2x_models.py` rebuild the models from their weights.
+`src/worker.js` holds the AI and video pipeline, `src/plan.js` the sizing and tiling, `public/sw.js` the offline storage. `src/litegl.js` runs the fast model on the graphics chip in Safari. `scripts/build_models.py`, `scripts/build_2x_models.py` and `scripts/build_lite_gl.py` rebuild the models from their weights.

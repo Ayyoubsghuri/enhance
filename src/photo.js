@@ -159,7 +159,7 @@ export async function photoScreen(root, { files, preset }, go) {
     const capped = p.outW < photo.w * o.scale * 0.97;
     let t = `${photo.w} × ${photo.h} to <b>${p.outW} × ${p.outH}</b>`;
     if (capped) t += `. That is the largest picture this ${isMobile ? 'phone' : 'browser'} can save.`;
-    if (info) t += `<br>${batch ? `First of ${files.length} photos: a` : 'A'}bout ${formatTime(aiSeconds(p.inW, p.inH, o.model, info) * 1.1)}${info.backend === 'cpu' && o.model !== 'lite' ? '. This browser has no graphics acceleration for AI, so Fast is recommended.' : ''}`;
+    if (info) t += `<br>${batch ? `First of ${files.length} photos: a` : 'A'}bout ${formatTime(aiSeconds(p.inW, p.inH, o.model, info) * 1.1)}${['cpu', 'gl'].includes(info.backend) && o.model !== 'lite' ? '. This is slow here, so Fast with Detail is recommended.' : ''}`;
     else t += '<br>Starting the AI…';
     if (!keepsLibrary && (ai || batch)) t += '<br>The browser keeps no copy: save before you leave this page.';
     $('#note', panel).innerHTML = t;

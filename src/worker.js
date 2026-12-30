@@ -8,9 +8,10 @@ import {
 } from 'mediabunny';
 import { MODELS, gameShort, gameSize, fitTile, planSize, tileAxis } from './plan.js';
 import { FastEnhancer } from './fastgl.js';
+import { LiteGL } from './litegl.js';
 import { GameLook } from './gamegl.js';
 
-let modelBase, mobile, webkit, single, gentle, testTile, engine;
+let modelBase, mobile, webkit, single, gentle, testTile, testGL, engine;
 let cancelled = false;
 let conversion = null;
 
@@ -26,11 +27,14 @@ const absolute = (u) => new URL(u, self.location.href).href;
 /* ---------- AI engine ---------- */
 
 async function openSession(backend, model) {
-  const file = `${model}-${backend === 'gpu16' ? 'fp16' : 'fp32'}.onnx`;
+  const direct = backend === 'gl' && model === 'lite';
+  if (!direct) await (runtime ??= loadRuntime(backend.startsWith('gpu')).catch((e) => { runtime = null; throw e; }));
+  const file = direct ? 'lite-gl.bin' : `${model}-${backend === 'gpu16' ? 'fp16' : 'fp32'}.onnx`;
   const res = await fetch(modelBase + file);
   if (!res.ok) throw new Error('The AI model could not be loaded. Connect to the internet once and try again.');
+  if (direct) return new LiteGL(await res.arrayBuffer());
   return ort.InferenceSession.create(new Uint8Array(await res.arrayBuffer()), {
-    executionProviders: [backend === 'cpu' ? 'wasm' : 'webgpu'],
+    executionProviders: [backend.startsWith('gpu') ? 'webgpu' : 'wasm'],
     graphOptimizationLevel: 'all',
   });
 }
@@ -44,7 +48,16 @@ async function selfTest(session, tile) {
     input[n + i] = Math.floor(i / tile) / tile;
     input[2 * n + i] = 0.5;
   }
-  const once = async () => {
+  const bytes = new Uint8ClampedArray(n * 4);
+  for (let i = 0; i < n; i++) for (let c = 0; c < 3; c++) bytes[i * 4 + c] = input[c * n + i] * 255;
+  const direct = async () => {
+    const d = session.run(bytes, tile, tile, false), W = tile * 2;
+    for (let y = 16; y < W; y += 61) for (let x = 16; x < W; x += 53) {
+      const i = (y * W + x) * 4;
+      if (!(Math.abs(d[i] / 255 - x / W) < 0.15 && Math.abs(d[i + 1] / 255 - y / W) < 0.15)) throw new Error('WebGL self-test failed');
+    }
+  };
+  const once = session instanceof LiteGL ? direct : async () => {
     const { output } = await session.run({ input: new ort.Tensor('float32', input, [1, 3, tile, tile]) });
     const d = output.data, W = tile * 2;
     for (let y = 16; y < W; y += 61) for (let x = 16; x < W; x += 53) {
@@ -59,7 +72,7 @@ async function selfTest(session, tile) {
   return performance.now() - t;
 }
 
-let ort;
+let ort, runtime;
 /** Without a usable GPU the plain engine is enough: half the size, and faster. */
 async function loadRuntime(gpu) {
   if (webkit && !WebAssembly.Memory.capped) {
@@ -77,27 +90,29 @@ async function loadRuntime(gpu) {
 }
 
 async function startEngine() {
-  const order = ['cpu'];
+  const order = webkit && gentle < 2 || testGL ? ['gl', 'cpu'] : ['cpu'];
   try {
     const adapter = webkit && !testTile ? null : await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' });
     // A software-emulated GPU is far slower than the CPU engine.
     const emulated = adapter?.info?.isFallbackAdapter || /swiftshader/i.test(adapter?.info?.architecture ?? '');
     if (adapter && gentle < 2 && (!emulated || testTile)) order.unshift(...(adapter.features.has('shader-f16') ? ['gpu16', 'gpu32'] : ['gpu32']));
   } catch { /* no usable GPU */ }
-  await loadRuntime(order.length > 1);
+  runtime = order[0].startsWith('gpu') ? loadRuntime(true) : null;
+  await runtime;
   let last;
   for (const backend of order) {
     // Large tiles waste less on overlap; slow networks get smaller ones so Cancel stays quick.
     const tiles = testTile ? { lite: testTile, nerve: testTile, denoise: testTile }
       : gentle ? { lite: 256, nerve: 128, denoise: 128 }
-        : backend === 'cpu' ? { lite: mobile ? 512 : 768, nerve: 192, denoise: 192 }
+        : !backend.startsWith('gpu') ? { lite: mobile ? 512 : 768, nerve: 192, denoise: 192 }
           : mobile ? { lite: 512, nerve: 256, denoise: 192 } : { lite: 768, nerve: 384, denoise: 256 };
-    const probe = Math.min(384, tiles.lite);
+    const probe = Math.min(backend === 'gl' ? 256 : 384, tiles.lite);
     let session;
     try {
       session = await openSession(backend, 'lite');
-      const ms = await selfTest(session, probe);
-      return { backend, runtime: order.length > 1 ? 'gpu' : 'cpu', tiles, msPerMP: ms / (probe ** 2 * 1e-6), sessions: { lite: session } };
+      const ms = await selfTest(session, probe), msPerMP = ms / (probe ** 2 * 1e-6);
+      if (backend === 'gl' && msPerMP > 4000 && !testGL) throw new Error('No real graphics chip');
+      return { backend, runtime: order[0].startsWith('gpu') ? 'gpu' : 'cpu', tiles, msPerMP, sessions: { lite: session } };
     } catch (e) {
       console.warn(`[engine] ${backend} unavailable:`, e);
       last = e;
@@ -138,7 +153,7 @@ async function runTiles(source, w, h, div, model, emit, onTile) {
   const mul = up / div, box = reduced ? 1 : div, W = tw * mul * box, plane = W * th * mul * box, norm = 255 / (box * box);
 
   const reader = context(new OffscreenCanvas(tw, th), true), fx = source.width / w, fy = source.height / h;
-  const input = new Float32Array(n * 3);
+  const direct = session instanceof LiteGL, input = direct ? new Uint8ClampedArray(n * 4) : new Float32Array(n * 3);
   const infer = async ({ tx, ty }) => {
     const rw = Math.min(tw, w - tx.start), rh = Math.min(th, h - ty.start);
     reader.clearRect(0, 0, tw, th);
@@ -148,14 +163,29 @@ async function runTiles(source, w, h, div, model, emit, onTile) {
       const row = Math.min(rh - 1, y) * tw;
       for (let x = 0; x < tw; x++, i++) {
         const p = (row + Math.min(rw - 1, x)) * 4;
+        if (direct) {
+          for (let c = 0; c < 4; c++) input[i * 4 + c] = data[p + c];
+          continue;
+        }
         input[i] = data[p] / 255;
         input[n + i] = data[p + 1] / 255;
         input[2 * n + i] = data[p + 2] / 255;
       }
     }
+    if (direct) try { return { data: session.run(input, tw, th, reduced), dispose() {} }; } catch (e) { throw broken(e); }
     try { return (await session.run({ input: new ort.Tensor('float32', input, [1, 3, th, tw]) }, [name]))[name]; } catch (e) { throw broken(e); }
   };
   const finish = ({ tx, ty }, output) => {
+    if (direct) { // already finished pixels: cut the overlap off
+      const f = reduced ? 1 : 2, W = tw * f;
+      if (f !== mul) throw new Error('Unsupported size');
+      const pw = (tx.to - tx.from) * f, ph = (ty.to - ty.from) * f, piece = new ImageData(pw, ph);
+      for (let y = 0; y < ph; y++) {
+        const k = (((ty.from - ty.start) * f + y) * W + (tx.from - tx.start) * f) * 4;
+        piece.data.set(output.data.subarray(k, k + pw * 4), y * pw * 4);
+      }
+      return emit(piece, tx.from * mul, ty.from * mul);
+    }
     const o = output.data, pw = (tx.to - tx.from) * mul, ph = (ty.to - ty.from) * mul;
     const piece = new ImageData(pw, ph), out = piece.data;
     const ox = (tx.from - tx.start) * mul * box, oy = (ty.from - ty.start) * mul * box;
@@ -213,7 +243,7 @@ async function runGame({ width: w, height: h, data }) {
   try {
     return await infer(await getSession(eng, 'game'));
   } catch (e) {
-    if (eng.backend === 'cpu' || eng.gameOnCpu) throw e;
+    if (!eng.backend.startsWith('gpu') || eng.gameOnCpu) throw e;
     console.warn('[engine] Game Look moves to the CPU:', e);
     eng.gameOnCpu = true;
     await eng.sessions.game?.release().catch(() => {});
@@ -422,7 +452,7 @@ function gameEnhancer({ scale, strength, color, quality }, w, h) {
 }
 
 self.onmessage = async ({ data: { id, type, args } }) => {
-  if (type === 'init') { ({ modelBase, mobile, webkit, single, gentle, testTile } = args); return; }
+  if (type === 'init') { ({ modelBase, mobile, webkit, single, gentle, testTile, testGL } = args); return; }
   if (type === 'cancel') { cancelled = true; conversion?.cancel().catch(() => {}); return; }
   if (type !== 'forget') cancelled = false;
   try {

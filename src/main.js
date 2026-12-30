@@ -133,7 +133,7 @@ const screens = {
       if ($('#used', root)) $('#used', root).textContent = items.length ? `${items.length} ${items.length === 1 ? 'file' : 'files'}, ${formatBytes(items.reduce((n, i) => n + i.size, 0))}` : 'Empty';
     };
     if (keepsLibrary) usage();
-    engineInfo().then((v) => ({ cpu: 'Processor', gpu16: 'Graphics chip, fast mode', gpu32: 'Graphics chip' })[v.backend], () => 'Not available').then((t) => { if ($('#gpu', root)) $('#gpu', root).textContent = t; });
+    engineInfo().then((v) => ({ cpu: 'Processor', gl: 'Graphics chip', gpu16: 'Graphics chip, fast mode', gpu32: 'Graphics chip' })[v.backend], () => 'Not available').then((t) => { if ($('#gpu', root)) $('#gpu', root).textContent = t; });
     const status = async () => {
       const files = await engineFiles().catch(() => null), text = $('#offline', root), btn = $('#offbtn', root), bar = $('#obar', root);
       if (!text) return;

@@ -20,7 +20,7 @@ const lighter = () => setGentle(Math.min(2, gentle + 1));
 function getWorker() {
   if (worker) return worker;
   worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
-  worker.postMessage({ type: 'init', args: { modelBase: new URL('models/', document.baseURI).href, mobile: isMobile, webkit: isWebKit, single, gentle, testTile: +new URLSearchParams(location.search).get('gputile') || 0 } });
+  worker.postMessage({ type: 'init', args: { modelBase: new URL('models/', document.baseURI).href, mobile: isMobile, webkit: isWebKit, single, gentle, testTile: +new URLSearchParams(location.search).get('gputile') || 0, testGL: new URLSearchParams(location.search).has('gl') } });
   worker.onmessage = ({ data }) => {
     const job = pending.get(data.id);
     if (!job) return;
@@ -64,7 +64,7 @@ export function rest(always = false) {
 
 /** { backend, tiles, msPerMP } — loads the AI on first call. */
 export const engineInfo = () => (info ??= run('engine').then((v) => {
-  try { localStorage.models = v.runtime === 'cpu' ? 'cpu' : v.backend === 'cpu' ? 'gpu32' : v.backend; } catch { /* private mode */ }
+  try { localStorage.models = v.runtime === 'cpu' ? 'cpu' : !v.backend.startsWith('gpu') ? 'gpu32' : v.backend; } catch { /* private mode */ }
   return v;
 }).catch((e) => {
   if (single || !self.crossOriginIsolated || pending.size) throw e;
