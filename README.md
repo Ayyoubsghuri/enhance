@@ -10,7 +10,7 @@ An installable web app that sharpens, denoises and upscales photos and videos on
 
 Open the site, then:
 
-- **iPhone / iPad:** in Safari tap Share, then *Add to Home Screen*. Video needs iOS 17 or later. AI is much faster on iOS 26 or later, where Safari has WebGPU.
+- **iPhone / iPad:** in Safari tap Share, then *Add to Home Screen*. Video needs iOS 17 or later.
 - **Android / computer:** tap *Install* in the app.
 
 ## Limits

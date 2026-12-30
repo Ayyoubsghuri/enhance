@@ -3,6 +3,10 @@ import { gentle, guarded, setGentle } from './guard.js';
 
 export const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 export const isMobile = isIOS || /Android/.test(navigator.userAgent);
+// Safari, and every browser on iPhone and iPad. The GPU build of the AI engine makes
+// it leak memory until the page is closed (microsoft/onnxruntime#26827), so it gets
+// the plain processor build.
+export const isWebKit = isIOS || (/AppleWebKit/.test(navigator.userAgent) && !/Chrome|Chromium|Android/.test(navigator.userAgent));
 // Phones close a page that uses much memory (and Safari refuses canvases above
 // 16.7 megapixels), so sizes are capped: 4096 x 3072 is a full phone photo.
 export const maxPixels = () => (isMobile ? [4096 * 3072, 8e6, 4e6] : [50e6, 16e6, 8e6])[gentle];
@@ -16,7 +20,7 @@ const lighter = () => setGentle(Math.min(2, gentle + 1));
 function getWorker() {
   if (worker) return worker;
   worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
-  worker.postMessage({ type: 'init', args: { modelBase: new URL('models/', document.baseURI).href, mobile: isMobile, single, gentle, testTile: +new URLSearchParams(location.search).get('gputile') || 0 } });
+  worker.postMessage({ type: 'init', args: { modelBase: new URL('models/', document.baseURI).href, mobile: isMobile, webkit: isWebKit, single, gentle, testTile: +new URLSearchParams(location.search).get('gputile') || 0 } });
   worker.onmessage = ({ data }) => {
     const job = pending.get(data.id);
     if (!job) return;

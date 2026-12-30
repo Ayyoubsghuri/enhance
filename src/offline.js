@@ -1,6 +1,6 @@
 // Installing, going offline and updating.
 import { sheet, toast, icon } from './dom.js';
-import { isIOS } from './engine.js';
+import { isIOS, isWebKit } from './engine.js';
 import { working } from './guard.js';
 
 export const isInstalled = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
@@ -38,9 +38,9 @@ export async function engineFiles() {
   const files = await askWorker(reg.active, 'engine-list');
   // A device needs one of the two engines, and either the 16-bit or the 32-bit models.
   let gpu = null, kind = null;
-  try { gpu = await navigator.gpu?.requestAdapter(); } catch { /* no GPU */ }
+  if (!isWebKit) try { gpu = await navigator.gpu?.requestAdapter(); } catch { /* no GPU */ }
   try { kind = localStorage.models; } catch { /* private mode */ }
-  if (!['cpu', 'gpu16', 'gpu32'].includes(kind)) kind = !gpu ? 'cpu' : gpu.features.has('shader-f16') ? 'gpu16' : 'gpu32';
+  if (isWebKit || !['cpu', 'gpu16', 'gpu32'].includes(kind)) kind = !gpu ? 'cpu' : gpu.features.has('shader-f16') ? 'gpu16' : 'gpu32';
   const engine = kind.startsWith('gpu');
   return files.filter((f) => !f.url.endsWith(`-${kind === 'gpu16' ? 'fp32' : 'fp16'}.onnx`)
     && (f.url.endsWith('.onnx') || f.url.includes('asyncify') === engine));

@@ -10,7 +10,7 @@ import { MODELS, gameShort, gameSize, fitTile, planSize, tileAxis } from './plan
 import { FastEnhancer } from './fastgl.js';
 import { GameLook } from './gamegl.js';
 
-let modelBase, mobile, single, gentle, testTile, engine;
+let modelBase, mobile, webkit, single, gentle, testTile, engine;
 let cancelled = false;
 let conversion = null;
 
@@ -62,17 +62,24 @@ async function selfTest(session, tile) {
 let ort;
 /** Without a usable GPU the plain engine is enough: half the size, and faster. */
 async function loadRuntime(gpu) {
+  if (webkit && !WebAssembly.Memory.capped) {
+    // The engine reserves 4 GB of shared memory, which iPhones may refuse: 1 GB is plenty.
+    const Memory = WebAssembly.Memory;
+    WebAssembly.Memory = function (d) { return new Memory(d.shared && d.maximum > 16384 ? { ...d, maximum: 16384 } : d); };
+    WebAssembly.Memory.prototype = Memory.prototype; // keeps instanceof working
+    WebAssembly.Memory.capped = true;
+  }
   ort = gpu ? await import('onnxruntime-web/webgpu') : await import('onnxruntime-web/wasm');
   ort.env.logLevel = 'error';
   ort.env.wasm.wasmPaths = gpu ? { wasm: absolute(gpuWasm), mjs: absolute(gpuMjs) } : { wasm: absolute(cpuWasm), mjs: absolute(cpuMjs) };
-  ort.env.wasm.numThreads = self.crossOriginIsolated && !single && !gentle ? Math.min(mobile ? 3 : 8, Math.max(1, (navigator.hardwareConcurrency || 2) - 1)) : 1;
+  ort.env.wasm.numThreads = self.crossOriginIsolated && !single && !gentle ? Math.min(webkit && mobile ? 1 : mobile ? 3 : 8, Math.max(1, (navigator.hardwareConcurrency || 2) - 1)) : 1;
   ort.env.wasm.initTimeout = 60000;
 }
 
 async function startEngine() {
   const order = ['cpu'];
   try {
-    const adapter = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' });
+    const adapter = webkit && !testTile ? null : await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' });
     // A software-emulated GPU is far slower than the CPU engine.
     const emulated = adapter?.info?.isFallbackAdapter || /swiftshader/i.test(adapter?.info?.architecture ?? '');
     if (adapter && gentle < 2 && (!emulated || testTile)) order.unshift(...(adapter.features.has('shader-f16') ? ['gpu16', 'gpu32'] : ['gpu32']));
@@ -415,7 +422,7 @@ function gameEnhancer({ scale, strength, color, quality }, w, h) {
 }
 
 self.onmessage = async ({ data: { id, type, args } }) => {
-  if (type === 'init') { ({ modelBase, mobile, single, gentle, testTile } = args); return; }
+  if (type === 'init') { ({ modelBase, mobile, webkit, single, gentle, testTile } = args); return; }
   if (type === 'cancel') { cancelled = true; conversion?.cancel().catch(() => {}); return; }
   if (type !== 'forget') cancelled = false;
   try {
